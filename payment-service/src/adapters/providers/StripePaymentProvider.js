@@ -1,5 +1,4 @@
 const { PaymentProvider } = require('../../ports/outbound/PaymentProvider');
-const { NotImplementedError } = require('../../ports/Port');
 const { ProviderUnavailableError } = require('../../core/domain/DomainErrors');
 
 const OUTAGE_ERROR_TYPES = new Set([
@@ -45,8 +44,16 @@ class StripePaymentProvider extends PaymentProvider {
     );
   }
 
-  async refund() {
-    throw new NotImplementedError('StripePaymentProvider.refund');
+  // providerReference is the PaymentIntent id saved by authorize (payment.chargeReference).
+  async refund({ providerReference, amount, idempotencyKey }) {
+    return this.#run(
+      () =>
+        this.#client.refunds.create(
+          { payment_intent: providerReference, amount },
+          { idempotencyKey: `${idempotencyKey}:refund` },
+        ),
+      (refund) => this.#toRefundResult(refund),
+    );
   }
 
   verifyWebhookSignature(rawBody, signature) {
@@ -59,14 +66,14 @@ class StripePaymentProvider extends PaymentProvider {
     }
   }
 
-  async #run(operation) {
-    let intent;
+  async #run(operation, toResult = (intent) => this.#toProviderResult(intent)) {
+    let response;
     try {
-      intent = await operation();
+      response = await operation();
     } catch (err) {
       return this.#fromError(err);
     }
-    return this.#toProviderResult(intent);
+    return toResult(response);
   }
 
   #toProviderResult(intent) {
@@ -88,6 +95,26 @@ class StripePaymentProvider extends PaymentProvider {
         return { status: 'PENDING', providerReference: intent.id };
       default:
         throw new Error(`Unexpected Stripe PaymentIntent status: ${intent.status}`);
+    }
+  }
+
+  // Stripe Refund statuses, which differ from PaymentIntent statuses.
+  #toRefundResult(refund) {
+    switch (refund.status) {
+      case 'succeeded':
+        return { status: 'REFUNDED', providerReference: refund.id };
+      case 'pending':
+      case 'requires_action': // the result arrives by the charge.refunded webhook
+        return { status: 'PENDING', providerReference: refund.id };
+      case 'failed':
+      case 'canceled':
+        return {
+          status: 'FAILED',
+          providerReference: refund.id,
+          declineReason: refund.failure_reason ?? null,
+        };
+      default:
+        throw new Error(`Unexpected Stripe Refund status: ${refund.status}`);
     }
   }
 
