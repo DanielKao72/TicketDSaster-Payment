@@ -8,8 +8,8 @@ function stripeError(type, extra = {}) {
 }
 
 // Fake Stripe SDK client: records every call, so no network is needed.
-function buildProvider({ create, capture, constructEvent } = {}) {
-  const calls = { create: [], capture: [] };
+function buildProvider({ create, capture, refund, constructEvent } = {}) {
+  const calls = { create: [], capture: [], refund: [] };
   const client = {
     paymentIntents: {
       create: async (params, options) => {
@@ -19,6 +19,12 @@ function buildProvider({ create, capture, constructEvent } = {}) {
       capture: async (id, params, options) => {
         calls.capture.push({ id, params, options });
         return capture ? capture() : { id, status: 'succeeded' };
+      },
+    },
+    refunds: {
+      create: async (params, options) => {
+        calls.refund.push({ params, options });
+        return refund ? refund() : { id: 're_1', status: 'succeeded' };
       },
     },
     webhooks: { constructEvent: constructEvent ?? (() => ({})) },
@@ -141,12 +147,103 @@ describe('StripePaymentProvider.capture', () => {
   });
 });
 
-describe('StripePaymentProvider other methods', () => {
-  test('refund is out of scope', async () => {
-    const { provider } = buildProvider();
-    await assert.rejects(() => provider.refund({}), /not implemented/i);
+const refundRequest = {
+  paymentId: 'pay_1',
+  providerReference: 'pi_1',
+  amount: 5000,
+  idempotencyKey: 'key-3',
+};
+
+describe('StripePaymentProvider.refund', () => {
+  test('refunds the PaymentIntent and returns REFUNDED with the Refund id', async () => {
+    const { provider, calls } = buildProvider();
+    const result = await provider.refund(refundRequest);
+
+    assert.deepEqual(result, { status: 'REFUNDED', providerReference: 're_1' });
+    assert.deepEqual(calls.refund[0].params, { payment_intent: 'pi_1', amount: 5000 });
   });
 
+  for (const status of ['pending', 'requires_action']) {
+    test(`a ${status} refund is PENDING (resolved later by webhook)`, async () => {
+      const { provider } = buildProvider({ refund: () => ({ id: 're_2', status }) });
+      const result = await provider.refund(refundRequest);
+
+      assert.deepEqual(result, { status: 'PENDING', providerReference: 're_2' });
+    });
+  }
+
+  test('a failed refund is FAILED with the failure_reason', async () => {
+    const { provider } = buildProvider({
+      refund: () => ({ id: 're_3', status: 'failed', failure_reason: 'expired_or_canceled_card' }),
+    });
+    const result = await provider.refund(refundRequest);
+
+    assert.deepEqual(result, {
+      status: 'FAILED',
+      providerReference: 're_3',
+      declineReason: 'expired_or_canceled_card',
+    });
+  });
+
+  test('a canceled refund is FAILED', async () => {
+    const { provider } = buildProvider({ refund: () => ({ id: 're_4', status: 'canceled' }) });
+    const result = await provider.refund(refundRequest);
+
+    assert.deepEqual(result, { status: 'FAILED', providerReference: 're_4', declineReason: null });
+  });
+
+  test('a StripeCardError is a FAILED result, not an error', async () => {
+    const { provider } = buildProvider({
+      refund: () => {
+        throw stripeError('StripeCardError', {
+          code: 'charge_already_refunded',
+          payment_intent: { id: 'pi_1' },
+        });
+      },
+    });
+    const result = await provider.refund(refundRequest);
+
+    assert.deepEqual(result, {
+      status: 'FAILED',
+      providerReference: 'pi_1',
+      declineReason: 'charge_already_refunded',
+    });
+  });
+
+  test('a Stripe outage becomes ProviderUnavailableError', async () => {
+    const { provider } = buildProvider({
+      refund: () => {
+        throw stripeError('StripeConnectionError');
+      },
+    });
+    await assert.rejects(() => provider.refund(refundRequest), ProviderUnavailableError);
+  });
+
+  test('a Stripe 5xx becomes ProviderUnavailableError', async () => {
+    const { provider } = buildProvider({
+      refund: () => {
+        throw stripeError('StripeInvalidRequestError', { statusCode: 503 });
+      },
+    });
+    await assert.rejects(() => provider.refund(refundRequest), ProviderUnavailableError);
+  });
+
+  test('an unexpected Refund status is an error', async () => {
+    const { provider } = buildProvider({ refund: () => ({ id: 're_x', status: 'weird' }) });
+    await assert.rejects(() => provider.refund(refundRequest), /Unexpected Stripe Refund/);
+  });
+
+  test('sends the idempotency key with the :refund suffix, identical on every retry', async () => {
+    const { provider, calls } = buildProvider();
+    await provider.refund(refundRequest);
+    await provider.refund(refundRequest);
+
+    assert.equal(calls.refund[0].options.idempotencyKey, 'key-3:refund');
+    assert.equal(calls.refund[1].options.idempotencyKey, 'key-3:refund');
+  });
+});
+
+describe('StripePaymentProvider other methods', () => {
   test('verifyWebhookSignature returns true for a valid signature', () => {
     const { provider } = buildProvider();
     assert.equal(provider.verifyWebhookSignature('{}', 't=1,v1=abc'), true);

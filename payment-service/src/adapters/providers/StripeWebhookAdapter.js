@@ -23,6 +23,18 @@ function timingSafeEqualHex(received, expected) {
   );
 }
 
+// Payments are found by the PaymentIntent id their transactions store (`pi_...`).
+// `charge.*` events carry a Charge (`ch_...`), so they point to its PaymentIntent,
+// which Stripe sends as an id or, when expanded, as an object.
+function providerReferenceOf(type, object) {
+  if (type.startsWith('charge.') && object.payment_intent) {
+    return typeof object.payment_intent === 'string'
+      ? object.payment_intent
+      : (object.payment_intent.id ?? null);
+  }
+  return object.id ?? null;
+}
+
 /**
  * Stripe webhook adapter (Anti-Corruption Layer).
  *
@@ -76,7 +88,7 @@ class StripeWebhookAdapter extends WebhookAdapter {
     return {
       eventId: event.id,
       type: event.type,
-      providerReference: object.id ?? null,
+      providerReference: providerReferenceOf(event.type, object),
       status: STATUS_BY_EVENT.get(event.type) ?? null,
       declineReason: object.last_payment_error?.code ?? object.failure_message ?? null,
     };

@@ -62,8 +62,35 @@ test('parses intent events into domain statuses and the provider reference', () 
     'CAPTURED',
   );
   assert.strictEqual(
-    adapter.parseEvent(stripeEvent('charge.refunded', { id: 'ch_1' })).status,
+    adapter.parseEvent(stripeEvent('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1' }))
+      .status,
     'REFUNDED',
+  );
+});
+
+test('charge events are resolved by their PaymentIntent, not the Charge id', () => {
+  const adapter = new StripeWebhookAdapter({ webhookSecret: SECRET });
+
+  assert.strictEqual(
+    adapter.parseEvent(stripeEvent('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1' }))
+      .providerReference,
+    'pi_1',
+  );
+  assert.strictEqual(
+    adapter.parseEvent(
+      stripeEvent('charge.refunded', { id: 'ch_1', payment_intent: { id: 'pi_expanded' } }),
+    ).providerReference,
+    'pi_expanded',
+  );
+});
+
+test('a charge without a PaymentIntent falls back to the Charge id', () => {
+  const adapter = new StripeWebhookAdapter({ webhookSecret: SECRET });
+
+  assert.strictEqual(
+    adapter.parseEvent(stripeEvent('charge.refunded', { id: 'ch_1', payment_intent: null }))
+      .providerReference,
+    'ch_1',
   );
 });
 
