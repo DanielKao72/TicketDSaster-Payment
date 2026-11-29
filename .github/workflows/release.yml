@@ -13,8 +13,9 @@ permissions:
 jobs:
   # Builds the image and pushes it to the registry inside the tailnet.
   # Needs the TS_OAUTH_CLIENT_ID, TS_OAUTH_AUDIENCE, REGISTRY_USER and REGISTRY_PASS secrets.
-  # TODO: the deploy job that follows must run the migrations first, with
-  # `uses: ./.github/workflows/migrate.yml` (seeds never run there), and only then roll out.
+  # This repo publishes, it doesn't deploy: whoever deploys the image to dev/prod must
+  # first run `npm run db:migrate` with that same image against the target database
+  # (the service never migrates on startup), and only then roll it out.
   docker-image:
     runs-on: ubuntu-latest
     permissions:
