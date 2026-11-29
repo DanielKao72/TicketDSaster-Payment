@@ -14,9 +14,9 @@ Cómo se migra, se configura, se respalda y se audita la base de datos del Payme
 | `db/SeedGuard.js` | Todo seed lo llama antes de tocar la base. Con `APP_ENV=production` lanza un error y no borra ni inserta nada |
 | `docker-compose.yml` | Tres pasos separados: `migrate` (solo migraciones), `seed` (solo desarrollo local) y `payment-service` |
 | `.github/workflows/on_pr.yml`, job `migrations` | En cada PR, contra un Postgres de CI: aplica todas las migraciones, comprueba que los seeds se niegan a correr en producción, revierte todo, vuelve a aplicar y carga los seeds en desarrollo |
-| `.github/workflows/migrate.yml` | El paso de migración del despliegue. Se lanza a mano (Actions, elegir tag y entorno) o desde el futuro job de deploy con `uses: ./.github/workflows/migrate.yml`. Lista las migraciones pendientes y las aplica. No corre seeds |
+| `.github/workflows/migrate.yml` | Opcional: migra desde GitHub Actions. Se lanza a mano (Actions, elegir tag y entorno) o desde otro workflow con `uses: ./.github/workflows/migrate.yml`. Lista las migraciones pendientes y las aplica. No corre seeds. Necesita un `DATABASE_URL` por entorno de GitHub |
 
-La imagen también puede migrar por sí sola, por ejemplo como un Job de Kubernetes o un paso previo del deploy:
+Este repo no despliega: publica la imagen en el registry y otro equipo la despliega. Ese despliegue debe migrar con la misma imagen antes de levantar el servicio, por ejemplo como un Job de Kubernetes o un paso previo del deploy:
 
 ```bash
 docker run --rm -e DATABASE_URL=... payment-service:<versión> npm run db:migrate
@@ -24,9 +24,9 @@ docker run --rm -e DATABASE_URL=... payment-service:<versión> npm run db:migrat
 
 ### Pendiente de otros equipos
 
-- **Infraestructura / DevOps:** crear los GitHub Environments `dev` y `prod` con el secreto `DATABASE_URL` (un rol con permisos de DDL, distinto del rol con el que corre el servicio) y revisores obligatorios en `prod`.
-- **Infraestructura / DevOps:** dar acceso de red desde el runner de GitHub Actions a la base de cada entorno (por ejemplo, por Tailscale, como el registry). Sin esto `migrate.yml` no puede conectarse.
-- **Infraestructura / DevOps:** el job de deploy (pendiente 7.1 y 7.2) debe llamar a `migrate.yml` y desplegar solo si terminó bien.
+- **Infraestructura / DevOps (solo si se usa `migrate.yml`):** crear los GitHub Environments `dev` y `prod` con el secreto `DATABASE_URL` (un rol con permisos de DDL, distinto del rol con el que corre el servicio) y revisores obligatorios en `prod`.
+- **Infraestructura / DevOps (solo si se usa `migrate.yml`):** dar acceso de red desde el runner de GitHub Actions a la base de cada entorno (por ejemplo, por Tailscale, como el registry). Sin esto `migrate.yml` no puede conectarse.
+- **Infraestructura / DevOps:** el despliegue de cada versión debe correr `npm run db:migrate` con la imagen de esa versión y levantar el servicio solo si terminó bien.
 - **Regla para el equipo:** las migraciones deben ser compatibles hacia atrás con la versión anterior del servicio (primero se agrega, después se usa y al final se borra), porque durante el despliegue conviven ambas versiones.
 
 ## Pool de conexiones y timeouts (6.4)

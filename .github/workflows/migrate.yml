@@ -1,17 +1,19 @@
 name: Migrate Payment Store
 
 # Applies the pending migrations of a ref to one environment's Payment Store. The
-# service never migrates on startup and seeds never run here: this workflow is the
-# migration step of the deployment pipeline.
+# service never migrates on startup and seeds never run here. Optional: this repo doesn't
+# deploy, and whoever deploys the image usually migrates with it instead
+# (`docker run --rm -e DATABASE_URL=... <image> npm run db:migrate`, see
+# docs/operations/database.md). Use this workflow only to migrate from GitHub Actions.
 #
 # - Manually: Actions > Migrate Payment Store > Run workflow (pick the tag and environment).
-# - From the deploy job, once it exists (release.yml TODO), before rolling out the image:
+# - From another workflow, before rolling out the image:
 #     migrate:
 #       uses: ./.github/workflows/migrate.yml
 #       with: { environment: prod }
 #       secrets: inherit
 #
-# Requirements (not set up yet, see docs/operations/database.md):
+# Requirements, only if it's used (not set up, see docs/operations/database.md):
 # - GitHub Environments `dev` and `prod`, each with a DATABASE_URL secret for a role that
 #   may run DDL, and required reviewers on `prod`.
 # - Network access from the runner to the database (e.g. over Tailscale, like the registry).
