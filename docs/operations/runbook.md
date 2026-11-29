@@ -2,7 +2,8 @@
 
 Short, actionable playbooks for the incidents that need a human. Every reference below
 is a **provider reference** stored in `transactions.provider_reference` (for Stripe, the
-PaymentIntent or Charge id such as `pi_...` or `ch_...`).
+PaymentIntent id `pi_...`, or the Refund id `re_...` for a refund; `charge.*` webhooks are
+matched through their PaymentIntent, so a Charge id `ch_...` is never stored).
 
 Start by finding the payment in the Payment Store:
 

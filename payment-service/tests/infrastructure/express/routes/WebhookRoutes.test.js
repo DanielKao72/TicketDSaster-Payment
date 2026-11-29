@@ -109,6 +109,23 @@ test('verifies the signature over the exact raw body', async () => {
   assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'CAPTURED');
 });
 
+test('charge.refunded finds the CAPTURED payment through its PaymentIntent and refunds it', async () => {
+  await postWebhook(eventBody({ id: 'evt_auth' }));
+  await postWebhook(eventBody({ id: 'evt_capture', type: 'payment_intent.succeeded' }));
+
+  const response = await postWebhook(
+    eventBody({
+      id: 'evt_refund',
+      type: 'charge.refunded',
+      data: { object: { id: 'ch_1', payment_intent: PROVIDER_REFERENCE } },
+    }),
+  );
+
+  assert.strictEqual(response.status, 200);
+  assert.strictEqual((await response.json()).outcome, 'applied');
+  assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'REFUNDED');
+});
+
 test('rejects an invalid signature with 400 and leaves the payment untouched', async () => {
   const body = eventBody();
 
