@@ -1,6 +1,11 @@
 // HTTP → use case. The HTTP status of a provider operation comes from the Transaction
 // it recorded: SUCCEEDED is a success, PENDING is 202 (result arrives later) and
 // FAILED is 422 (the provider declined it).
+const { trace, SpanStatusCode } = require('@opentelemetry/api');
+const { CircuitOpenError } = require('../providers/CircuitBreakerPaymentProvider');
+
+const tracer = trace.getTracer('payment-service');
+
 const STATUS_BY_TRANSACTION = { PENDING: 202, FAILED: 422 };
 
 function toResponse(payment) {
@@ -22,6 +27,34 @@ function statusAfterProviderCall(payment, successStatus) {
   return STATUS_BY_TRANSACTION[last?.status] ?? successStatus;
 }
 
+// Domain span around a use case (issue #29). The core stays framework-free: the
+// span lives here, in the adapter, and only names the use case (payment.create,
+// payment.capture, payment.refund). Provider errors are recorded and mark the span
+// ERROR; a tripped circuit breaker is flagged so it is visible in the trace.
+async function withUseCaseSpan(name, fn) {
+  return tracer.startActiveSpan(name, async (span) => {
+    try {
+      return await fn(span);
+    } catch (err) {
+      span.recordException(err);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+      if (err instanceof CircuitOpenError) span.setAttribute('circuit.state', 'OPEN');
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
+}
+
+function setPaymentAttributes(span, payment) {
+  const last = payment.transactions.at(-1);
+  span.setAttributes({
+    'payment.id': payment.id,
+    'payment.status': payment.status,
+    ...(last ? { 'payment.provider_status': last.status } : {}),
+  });
+}
+
 class PaymentController {
   #createPayment;
   #getPayment;
@@ -36,10 +69,14 @@ class PaymentController {
   }
 
   create = async (req, res) => {
-    const payment = await this.#createPayment.execute({
-      ...req.body,
-      userId: req.user.id,
-      idempotencyKey: req.get('Idempotency-Key'),
+    const payment = await withUseCaseSpan('payment.create', async (span) => {
+      const payment = await this.#createPayment.execute({
+        ...req.body,
+        userId: req.user.id,
+        idempotencyKey: req.get('Idempotency-Key'),
+      });
+      setPaymentAttributes(span, payment);
+      return payment;
     });
     // nextAction only appears with a 202, while the customer still has to act.
     res.status(statusAfterProviderCall(payment, 201)).json({
@@ -65,19 +102,27 @@ class PaymentController {
   };
 
   capture = async (req, res) => {
-    const payment = await this.#capturePayment.execute({
-      userId: req.user.id,
-      paymentId: req.params.paymentId,
-      idempotencyKey: req.get('Idempotency-Key'),
+    const payment = await withUseCaseSpan('payment.capture', async (span) => {
+      const payment = await this.#capturePayment.execute({
+        userId: req.user.id,
+        paymentId: req.params.paymentId,
+        idempotencyKey: req.get('Idempotency-Key'),
+      });
+      setPaymentAttributes(span, payment);
+      return payment;
     });
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
   };
 
   refund = async (req, res) => {
-    const payment = await this.#refundPayment.execute({
-      userId: req.user.id,
-      paymentId: req.params.paymentId,
-      idempotencyKey: req.get('Idempotency-Key'),
+    const payment = await withUseCaseSpan('payment.refund', async (span) => {
+      const payment = await this.#refundPayment.execute({
+        userId: req.user.id,
+        paymentId: req.params.paymentId,
+        idempotencyKey: req.get('Idempotency-Key'),
+      });
+      setPaymentAttributes(span, payment);
+      return payment;
     });
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
   };
