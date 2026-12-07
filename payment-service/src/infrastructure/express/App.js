@@ -12,6 +12,7 @@ const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseC
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
+const { InitPaymentUseCase } = require('../../core/use-cases/InitPaymentUseCase');
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
@@ -46,6 +47,7 @@ function buildApp({
     ...rateLimitOptions,
   });
   app.use('/payments', limiter);
+  app.use('/init', limiter);
 
   // rawBody keeps the exact bytes the provider signed, for webhook signature checks.
   app.use(express.json({ limit: '100kb', verify: (req, res, buf) => (req.rawBody = buf) }));
@@ -59,6 +61,7 @@ function buildApp({
       getPayment: new GetPaymentUseCase(ports),
       capturePayment: new CapturePaymentUseCase(ports),
       refundPayment: new RefundPaymentUseCase(ports),
+      initPayment: new InitPaymentUseCase(ports),
     });
     // Pass jwtConfig down to the routes
     app.use(buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }));

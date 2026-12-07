@@ -2,7 +2,7 @@ const { Payment } = require('../../core/domain/Payment');
 const { PaymentAlreadyExistsError } = require('../../core/domain/DomainErrors');
 const { PaymentRepository } = require('../../ports/outbound/PaymentRepository');
 
-// Unique partial index: one active (not FAILED) payment per Session.
+// Unique partial index: one active (not FAILED / VOID) payment per Session.
 const ONE_ACTIVE_PER_SESSION = 'payments_one_active_per_session';
 const UNIQUE_VIOLATION = '23505';
 
@@ -45,6 +45,9 @@ class PostgresPaymentRepository extends PaymentRepository {
           user_id: snapshot.userId,
           amount: snapshot.amount,
           currency: snapshot.currency,
+          token: snapshot.token,
+          event_seat_ids: snapshot.eventSeatIds ? JSON.stringify(snapshot.eventSeatIds) : null,
+          expires_at: snapshot.expiresAt,
           status: snapshot.status,
           decline_reason: snapshot.declineReason,
         })
@@ -108,8 +111,11 @@ class PostgresPaymentRepository extends PaymentRepository {
       sessionId: row.session_id,
       userId: row.user_id,
       // bigint columns come back from pg as strings.
-      amount: Number(row.amount),
+      amount: row.amount === null ? null : Number(row.amount),
       currency: row.currency,
+      token: row.token,
+      eventSeatIds: row.event_seat_ids,
+      expiresAt: row.expires_at,
       status: row.status,
       declineReason: row.decline_reason,
       transactions: transactions.map((t) => ({

@@ -102,11 +102,13 @@ test('toSnapshot round-trips through fromPersistence', () => {
 
 test('PAYMENT_STATUSES matches the payment_status enum', () => {
   assert.deepStrictEqual(PAYMENT_STATUSES, [
+    'INITIALIZED',
     'PENDING',
     'AUTHORIZED',
     'CAPTURED',
     'FAILED',
     'REFUNDED',
+    'VOID',
   ]);
 });
 

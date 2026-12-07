@@ -20,6 +20,19 @@ const createPaymentBody = z
 
 const sessionQuery = z.object({ sessionId: z.string().uuid() });
 
+const initPaymentBody = z
+  .object({
+    purchaseId: z.string().uuid(),
+    expiresAt: z.string().datetime({ offset: true }),
+    eventSeatIds: z.array(z.string().min(1)).min(1),
+    amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/, 'must be an ISO 4217 code (e.g. MXN)')
+      .optional(),
+  })
+  .strict();
+
 /**
  * @openapi
  * components:
@@ -61,7 +74,7 @@ const sessionQuery = z.object({ sessionId: z.string().uuid() });
  *         currency: { type: string, example: MXN }
  *         status:
  *           type: string
- *           enum: [PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED]
+ *           enum: [INITIALIZED, PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, VOID]
  *         declineReason:
  *           type: string
  *           description: Only when the provider declined the last operation
@@ -265,6 +278,57 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
     once,
     asyncHandler(paymentController.refund),
   );
+
+  /**
+   * @openapi
+   * /init:
+   *   post:
+   *     summary: Initialize a payment token for a purchase session
+   *     description: >
+   *       Called by Booking when a purchase session starts. Idempotent per purchaseId
+   *       and eventSeatIds while the token is not VOID; voids the previous token and
+   *       issues a new one with the same expiresAt if the seats changed or the token is VOID.
+   *     tags: [Payments]
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             additionalProperties: false
+   *             required: [purchaseId, expiresAt, eventSeatIds]
+   *             properties:
+   *               purchaseId: { type: string, format: uuid }
+   *               expiresAt: { type: string, format: date-time }
+   *               eventSeatIds:
+   *                 type: array
+   *                 minItems: 1
+   *                 items: { type: string }
+   *               amount: { type: integer, minimum: 1, example: 150000 }
+   *               currency: { type: string, example: MXN }
+   *     responses:
+   *       200:
+   *         description: Existing non-VOID token returned (idempotent)
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 token: { type: string }
+   *                 expiresAt: { type: string, format: date-time }
+   *       201:
+   *         description: New payment token created
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 token: { type: string }
+   *                 expiresAt: { type: string, format: date-time }
+   *       400: { $ref: '#/components/responses/Error' }
+   *       503: { $ref: '#/components/responses/Error' }
+   */
+  router.post('/init', validate({ body: initPaymentBody }), asyncHandler(paymentController.init));
 
   return router;
 }

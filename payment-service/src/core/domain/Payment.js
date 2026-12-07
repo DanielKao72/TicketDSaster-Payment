@@ -1,8 +1,12 @@
-const { randomUUID } = require('node:crypto');
+const { randomUUID, randomBytes } = require('node:crypto');
 const { createMoney } = require('./Money');
 const { PaymentStatus, canTransition } = require('./PaymentStatus');
 const { TransactionType, TransactionStatus, createTransaction } = require('./Transaction');
 const { InvalidPaymentTransitionError } = require('./DomainErrors');
+
+function normalizeSeats(seatIds) {
+  return [...seatIds].map(String).sort();
+}
 
 // Aggregate root. Status transitions only happen through its methods, and each one
 // records the Transaction (provider operation) that caused it.
@@ -14,21 +18,33 @@ class Payment {
   constructor({
     id,
     sessionId,
-    userId,
-    amount,
-    currency,
+    userId = null,
+    amount = null,
+    currency = null,
+    token = null,
+    eventSeatIds = null,
+    expiresAt = null,
     status,
     declineReason = null,
     transactions = [],
     createdAt,
     updatedAt,
   }) {
-    const money = createMoney(amount, currency);
+    if (amount !== null || currency !== null) {
+      const money = createMoney(amount, currency);
+      this.amount = money.amount;
+      this.currency = money.currency;
+    } else {
+      this.amount = null;
+      this.currency = null;
+    }
+
     this.id = id;
     this.sessionId = sessionId;
     this.userId = userId;
-    this.amount = money.amount;
-    this.currency = money.currency;
+    this.token = token;
+    this.eventSeatIds = Array.isArray(eventSeatIds) ? normalizeSeats(eventSeatIds) : null;
+    this.expiresAt = expiresAt ? new Date(expiresAt).toISOString() : null;
     this.#status = status;
     this.#declineReason = declineReason;
     this.#transactions = [...transactions];
@@ -47,6 +63,20 @@ class Payment {
     });
   }
 
+  static init({ purchaseId, eventSeatIds, expiresAt, amount = null, currency = null }) {
+    return new Payment({
+      id: randomUUID(),
+      sessionId: purchaseId,
+      userId: null,
+      amount,
+      currency,
+      token: `ptok_${randomBytes(24).toString('hex')}`,
+      eventSeatIds,
+      expiresAt,
+      status: PaymentStatus.INITIALIZED,
+    });
+  }
+
   static fromPersistence(snapshot) {
     return new Payment(snapshot);
   }
@@ -55,12 +85,23 @@ class Payment {
     return this.#status;
   }
 
+  get isVoid() {
+    return this.#status === PaymentStatus.VOID;
+  }
+
   get declineReason() {
     return this.#declineReason;
   }
 
   get transactions() {
     return [...this.#transactions];
+  }
+
+  hasSameSeats(seatIds) {
+    if (!this.eventSeatIds) return false;
+    const incoming = normalizeSeats(seatIds);
+    if (incoming.length !== this.eventSeatIds.length) return false;
+    return incoming.every((id, idx) => id === this.eventSeatIds[idx]);
   }
 
   // Provider reference of the successful charge; capture and refund act on it.
@@ -86,6 +127,10 @@ class Payment {
   capture(providerReference) {
     this.#transitionTo(PaymentStatus.CAPTURED);
     this.#record(TransactionType.CAPTURE, TransactionStatus.SUCCEEDED, providerReference);
+  }
+
+  void() {
+    this.#transitionTo(PaymentStatus.VOID);
   }
 
   // A declined charge (from PENDING) or a declined capture (from AUTHORIZED).
@@ -121,6 +166,9 @@ class Payment {
       userId: this.userId,
       amount: this.amount,
       currency: this.currency,
+      token: this.token,
+      eventSeatIds: this.eventSeatIds ? [...this.eventSeatIds] : null,
+      expiresAt: this.expiresAt,
       status: this.#status,
       declineReason: this.#declineReason,
       transactions: this.transactions,

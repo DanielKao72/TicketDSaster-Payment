@@ -23,17 +23,28 @@ function statusAfterProviderCall(payment, successStatus) {
 }
 
 class PaymentController {
+  #initPayment;
   #createPayment;
   #getPayment;
   #capturePayment;
   #refundPayment;
 
-  constructor({ createPayment, getPayment, capturePayment, refundPayment }) {
+  constructor({ initPayment, createPayment, getPayment, capturePayment, refundPayment }) {
+    this.#initPayment = initPayment;
     this.#createPayment = createPayment;
     this.#getPayment = getPayment;
     this.#capturePayment = capturePayment;
     this.#refundPayment = refundPayment;
   }
+
+  init = async (req, res) => {
+    const result = await this.#initPayment.execute(req.body);
+    const statusCode = result.created ? 201 : 200;
+    res.status(statusCode).json({
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
+  };
 
   create = async (req, res) => {
     const payment = await this.#createPayment.execute({
