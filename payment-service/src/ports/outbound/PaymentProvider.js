@@ -14,12 +14,14 @@ const { NotImplementedError, ensurePortImplementation } = require('../Port');
 //
 // Amounts are integers in minor units. The idempotencyKey is reused on every retry of
 // the same request. paymentMethodToken comes from the provider; never raw card data.
+// cardDetails is the buyer's card as sent by the Front (PATCH /authorize): each
+// adapter serializes it into a provider token without storing or logging it.
 class PaymentProvider {
   constructor() {
     ensurePortImplementation(this, PaymentProvider);
   }
 
-  // ({ paymentId, amount, currency, paymentMethodToken, idempotencyKey }) => ProviderResult
+  // ({ paymentId, amount, currency, paymentMethodToken?, cardDetails?, idempotencyKey }) => ProviderResult
   async authorize(request) {
     throw new NotImplementedError('PaymentProvider.authorize');
   }

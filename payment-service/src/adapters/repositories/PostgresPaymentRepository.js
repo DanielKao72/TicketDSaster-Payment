@@ -47,11 +47,15 @@ class PostgresPaymentRepository extends PaymentRepository {
           currency: snapshot.currency,
           status: snapshot.status,
           decline_reason: snapshot.declineReason,
+          authorize_attempts: snapshot.authorizeAttempts,
+          authorize_attempts_window_started_at: snapshot.authorizeAttemptsWindowStartedAt,
         })
         .onConflict('id')
         .merge({
           status: snapshot.status,
           decline_reason: snapshot.declineReason,
+          authorize_attempts: snapshot.authorizeAttempts,
+          authorize_attempts_window_started_at: snapshot.authorizeAttemptsWindowStartedAt,
           updated_at: trx.fn.now(),
         });
 
@@ -112,6 +116,8 @@ class PostgresPaymentRepository extends PaymentRepository {
       currency: row.currency,
       status: row.status,
       declineReason: row.decline_reason,
+      authorizeAttempts: row.authorize_attempts,
+      authorizeAttemptsWindowStartedAt: row.authorize_attempts_window_started_at,
       transactions: transactions.map((t) => ({
         id: t.id,
         type: t.type,

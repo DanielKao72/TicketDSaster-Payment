@@ -10,6 +10,8 @@ class Payment {
   #status;
   #declineReason;
   #transactions;
+  #authorizeAttempts;
+  #authorizeAttemptsWindowStartedAt;
 
   constructor({
     id,
@@ -20,6 +22,8 @@ class Payment {
     status,
     declineReason = null,
     transactions = [],
+    authorizeAttempts = 0,
+    authorizeAttemptsWindowStartedAt = null,
     createdAt,
     updatedAt,
   }) {
@@ -32,6 +36,10 @@ class Payment {
     this.#status = status;
     this.#declineReason = declineReason;
     this.#transactions = [...transactions];
+    this.#authorizeAttempts = authorizeAttempts;
+    this.#authorizeAttemptsWindowStartedAt = authorizeAttemptsWindowStartedAt
+      ? new Date(authorizeAttemptsWindowStartedAt)
+      : null;
     this.createdAt = createdAt;
     this.updatedAt = updatedAt;
   }
@@ -57,6 +65,18 @@ class Payment {
 
   get declineReason() {
     return this.#declineReason;
+  }
+
+  // Authorization attempts counted by PATCH /authorize (ADR-006): how many times
+  // the buyer tried to authorize this payment in the current window, and when that
+  // window started. Attempts through POST /payments do not count: that endpoint
+  // authorizes once at creation, it is not the Front's retry flow.
+  get authorizeAttempts() {
+    return this.#authorizeAttempts;
+  }
+
+  get authorizeAttemptsWindowStartedAt() {
+    return this.#authorizeAttemptsWindowStartedAt;
   }
 
   get transactions() {
@@ -102,6 +122,43 @@ class Payment {
     this.#record(TransactionType.REFUND, TransactionStatus.SUCCEEDED, providerReference);
   }
 
+  // Counts one authorization attempt (PATCH /authorize) in the current window. The
+  // window starts at the first counted attempt; once it expires, the next attempt
+  // opens a new one. Returns the new count. Call it before the provider call: if
+  // the provider is unavailable the use case saves nothing, so the attempt is not
+  // counted.
+  recordAuthorizationAttempt({ now, windowMs }) {
+    const startedAt = this.#authorizeAttemptsWindowStartedAt;
+    if (!startedAt || now.getTime() - startedAt.getTime() >= windowMs) {
+      this.#authorizeAttempts = 0;
+      this.#authorizeAttemptsWindowStartedAt = now;
+    }
+    this.#authorizeAttempts += 1;
+    return this.#authorizeAttempts;
+  }
+
+  // A declined authorization attempt (PATCH /authorize). The token is kept so the
+  // buyer can try another card: the payment stays FAILED (or becomes FAILED from
+  // PENDING) and the decline is recorded as a failed CHARGE transaction. When the
+  // counted attempts reach maxAttempts, the token is VOID instead and can no longer
+  // be authorized or captured.
+  declineAuthorizationAttempt(declineReason, providerReference, maxAttempts) {
+    this.#declineReason = declineReason ?? null;
+    this.#record(TransactionType.CHARGE, TransactionStatus.FAILED, providerReference);
+    if (this.#authorizeAttempts >= maxAttempts) {
+      this.#transitionTo(PaymentStatus.VOID);
+    } else if (this.#status === PaymentStatus.PENDING) {
+      this.#transitionTo(PaymentStatus.FAILED);
+    }
+    // Already FAILED: it stays FAILED, still retryable through PATCH /authorize.
+  }
+
+  // Voids the token without calling the provider (e.g. the attempt limit was
+  // already reached before this attempt started). Only PENDING and FAILED can void.
+  void() {
+    this.#transitionTo(PaymentStatus.VOID);
+  }
+
   // The provider declined the refund: the payment stays CAPTURED.
   declineRefund(declineReason, providerReference) {
     this.assertCanTransitionTo(PaymentStatus.REFUNDED);
@@ -124,6 +181,8 @@ class Payment {
       status: this.#status,
       declineReason: this.#declineReason,
       transactions: this.transactions,
+      authorizeAttempts: this.#authorizeAttempts,
+      authorizeAttemptsWindowStartedAt: this.#authorizeAttemptsWindowStartedAt,
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
     };
