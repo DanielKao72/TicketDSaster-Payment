@@ -29,10 +29,15 @@ function createPinoLogger({ level = 'info', appEnv = 'production', destination }
   };
 
   if (appEnv === 'development' && !destination) {
-    options.transport = {
-      target: 'pino-pretty',
-      options: { colorize: true },
-    };
+    try {
+      require.resolve('pino-pretty');
+      options.transport = {
+        target: 'pino-pretty',
+        options: { colorize: true },
+      };
+    } catch {
+      // pino-pretty is a devDependency and may not be installed in Docker images
+    }
   }
 
   return destination ? pino(options, destination) : pino(options);
