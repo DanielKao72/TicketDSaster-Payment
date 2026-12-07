@@ -64,6 +64,20 @@ Desde `payment-service/`:
 | `npm run db:rollback` | Revierte el último lote de migraciones |
 | `npm run db:seed` | Carga los datos de prueba. Se niega a correr con `APP_ENV=production` |
 
+## Observabilidad (tracing)
+
+El servicio propaga el contexto de trazas W3C con OpenTelemetry: acepta el
+`traceparent` que Traefik ya reenvía, crea spans para HTTP, Express, Postgres,
+Stripe y la notificación a Booking, e inyecta `traceparent` en las llamadas
+salientes. Cada respuesta lleva los headers `traceresponse` y `X-Trace-Id`, y
+cada error incluye `traceId` en el cuerpo, para encontrar la traza en Tempo.
+
+El SDK arranca solo cuando `OTEL_EXPORTER_OTLP_ENDPOINT` está definido (en
+producción: `http://observability.alloy:4318`); sin él, o con
+`OTEL_SDK_DISABLED=true`, el tracing es no-op y nada se exporta. Ver
+[`docs/operations/runbook.md`](docs/operations/runbook.md) (sección 6) para el
+playbook y el cambio del manifiesto Shrine.
+
 ## Cómo contribuir
 
 - `main` está protegida: todo cambio entra por Pull Request con squash merge. Detalles en [`docs/contributing/repository-management.md`](docs/contributing/repository-management.md).

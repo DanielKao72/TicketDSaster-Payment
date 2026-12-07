@@ -5,6 +5,7 @@ const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
 const { errorHandler } = require('./middlewares/ErrorHandler');
+const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
 const { NoopBookingNotifier } = require('../../adapters/notifiers/NoopBookingNotifier');
@@ -32,6 +33,10 @@ function buildApp({
   const app = express();
 
   app.use(helmet());
+
+  // Every response carries the trace id (traceresponse / X-Trace-Id). It runs
+  // first so error responses get the headers too.
+  app.use(traceResponse);
 
   // Only the payment endpoints are rate limited: /health is polled by the orchestrator
   // and provider webhooks must never be dropped. src/index.js passes config.rateLimit.

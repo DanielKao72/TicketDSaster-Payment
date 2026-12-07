@@ -76,24 +76,57 @@ const sessionQuery = z.object({ sessionId: z.string().uuid() });
  *           properties:
  *             code: { type: string, example: INVALID_PAYMENT_TRANSITION }
  *             message: { type: string }
+ *             traceId:
+ *               type: string
+ *               description: >
+ *                 W3C trace id of the request, the same id the response carries
+ *                 in the `traceresponse` / `X-Trace-Id` headers. Quote it in bug
+ *                 reports so the trace can be found in Tempo. Only present when
+ *                 tracing is enabled.
+ *               example: 4bf92f3577b34da6a3ce929d0e0e4736
+ *   headers:
+ *     Traceresponse:
+ *       description: >
+ *         W3C Trace Context Level 2 (`00-<trace-id>-<span-id>-<flags>`), the
+ *         trace this response belongs to.
+ *       schema:
+ *         type: string
+ *         example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+ *     XTraceId:
+ *       description: Trace id of the request, for bug reports.
+ *       schema:
+ *         type: string
+ *         example: 4bf92f3577b34da6a3ce929d0e0e4736
  *   responses:
  *     Payment:
  *       description: The payment
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Declined:
  *       description: The provider declined the operation (see `declineReason`)
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Pending:
  *       description: Accepted; the provider will report the result later
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Error:
  *       description: Error
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Error' }

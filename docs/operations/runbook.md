@@ -89,3 +89,41 @@ replay the original response.
   resend the event from the dashboard.
 - `INVALID_WEBHOOK_PAYLOAD`: the body is not a Stripe event. Check that no proxy is
   rewriting it; the signature is computed over the exact raw bytes.
+
+## 6. Tracing a payment through the system (OpenTelemetry)
+
+Every request carries one trace from Traefik through this service to Stripe,
+Postgres and Booking, visible in Tempo (Grafana → Explore → Tempo).
+
+1. Get the trace id from the caller: every response carries it in the
+   `traceresponse` and `X-Trace-Id` headers, and every error body in
+   `error.traceId`. Booking quotes it in bug reports.
+2. In Tempo, search by that trace id. A `POST /payments` trace reads:
+   `traefik → payment-service (POST /payments, payment.create)` → `pg` spans →
+   `POST /v1/payment_intents` (Stripe) → Booking notify when the payment FAILs.
+   Webhooks arrive without a parent and start their own root trace
+   (`webhook.handle`, with `stripe.event_id` / `stripe.event_type`).
+3. `GET /health` creates no spans on purpose (the orchestrator polls it
+   constantly), so it carries no trace id.
+4. If traces stop at Traefik, the service is not exporting: check that the
+   deployment sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://observability.alloy:4318`
+   and that `OTEL_SDK_DISABLED` is not `true`. Without an endpoint the SDK does
+   not start and the service keeps working with no-op tracing. An exporter
+   failure never affects requests.
+
+Shrine manifest (`appDefinitions/ninjava/payment-service.yml`, malevolent-shrine
+repo) — the service itself never deploys, so this is the change to ask for there:
+
+```yaml
+command:
+  - sh
+  - -c
+  - ./node_modules/.bin/knex migrate:latest && exec node --require ./src/infrastructure/observability/Telemetry.js src/index.js
+env:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://observability.alloy:4318
+  - name: OTEL_SERVICE_NAME
+    value: payment-service
+  - name: OTEL_TRACES_SAMPLER
+    value: parentbased_always_on # follow Traefik's decision (sampleRate 1.0)
+```

@@ -8,6 +8,7 @@ const {
   ProviderUnavailableError,
 } = require('../../../core/domain/DomainErrors');
 const { HttpError } = require('../HttpError');
+const { getActiveTraceId } = require('../../observability/Telemetry');
 
 const STATUS_BY_ERROR = new Map([
   [InvalidMoneyError, 400],
@@ -32,6 +33,10 @@ function statusFor(err) {
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
   const status = statusFor(err);
+  // Booking quotes the trace id in bug reports; it is the same id the response
+  // carries in the traceresponse / X-Trace-Id headers. Omitted when tracing is
+  // disabled (no active span) instead of inventing one.
+  const traceId = getActiveTraceId();
 
   if (status === 500) {
     // Log only the error itself: request bodies may carry payment details.
@@ -42,12 +47,20 @@ function errorHandler(err, req, res, next) {
       name: err.name,
       stack: err.stack,
     });
-    res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } });
+    res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Internal server error',
+        ...(traceId ? { traceId } : {}),
+      },
+    });
     return;
   }
 
   const code = err instanceof DomainError || err instanceof HttpError ? err.code : 'BAD_REQUEST';
-  res.status(status).json({ error: { code, message: err.message } });
+  res.status(status).json({
+    error: { code, message: err.message, ...(traceId ? { traceId } : {}) },
+  });
 }
 
 module.exports = { errorHandler };
