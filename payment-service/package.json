@@ -43,7 +43,7 @@
   "devDependencies": {
     "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^19.8.1",
-    "@eslint/js": "^9.39.5",
+    "@eslint/js": "^10.0.1",
     "@opentelemetry/sdk-trace": "^3.1.2",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",
