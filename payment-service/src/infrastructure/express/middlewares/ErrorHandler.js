@@ -37,11 +37,16 @@ function errorHandler(err, req, res, next) {
     // Log only the error itself: request bodies may carry payment details.
     // Extract only safe properties. Avoid printing the entire `err` object
     // because third-party libraries might attach the original payload with tokens.
-    console.error({
-      message: err.message,
-      name: err.name,
-      stack: err.stack,
-    });
+    req.log?.error(
+      {
+        err: {
+          message: err.message,
+          name: err.name,
+          stack: err.stack,
+        },
+      },
+      'unhandled internal server error',
+    );
     res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } });
     return;
   }

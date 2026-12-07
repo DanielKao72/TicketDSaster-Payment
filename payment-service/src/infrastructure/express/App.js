@@ -12,6 +12,8 @@ const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseC
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
+const pinoHttp = require('pino-http');
+const { NoopLogger } = require('../../adapters/logging/NoopLogger');
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
@@ -28,10 +30,42 @@ function buildApp({
   webhookAdapter,
   // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
   bookingNotifier = new NoopBookingNotifier(),
+  logger = new NoopLogger(),
+  pinoLogger = null,
 } = {}) {
   const app = express();
 
   app.use(helmet());
+
+  if (pinoLogger) {
+    app.use(
+      pinoHttp({
+        logger: pinoLogger,
+        autoLogging: {
+          ignore: (req) => req.method === 'GET' && req.url === '/health',
+        },
+        customAttributeKeys: {
+          responseTime: 'duration_ms',
+        },
+        serializers: {
+          req: (req) => ({
+            method: req.method,
+            headers: req.headers,
+          }),
+          res: (res) => ({
+            status: res.statusCode,
+          }),
+        },
+        customProps: (req, res) => ({
+          method: req.method,
+          route: req.route ? `${req.baseUrl || ''}${req.route.path}` : 'unmatched',
+          status: res.statusCode,
+          user_id: req.user?.id ?? null,
+          idempotent_replayed: res.getHeader('Idempotent-Replayed') === 'true',
+        }),
+      }),
+    );
+  }
 
   // Only the payment endpoints are rate limited: /health is polled by the orchestrator
   // and provider webhooks must never be dropped. src/index.js passes config.rateLimit.
@@ -53,7 +87,7 @@ function buildApp({
   app.use(healthRoutes);
 
   if (paymentRepository) {
-    const ports = { paymentRepository, paymentProvider, bookingNotifier };
+    const ports = { paymentRepository, paymentProvider, bookingNotifier, logger };
     const paymentController = new PaymentController({
       createPayment: new CreatePaymentUseCase(ports),
       getPayment: new GetPaymentUseCase(ports),
@@ -70,6 +104,7 @@ function buildApp({
         paymentRepository,
         processedEventStore,
         bookingNotifier,
+        logger,
       }),
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));

@@ -117,6 +117,7 @@ const config = {
   appEnv,
   port: Number(process.env.PORT) || 3000,
   appVersion: process.env.APP_VERSION || version,
+  logLevel: process.env.LOG_LEVEL || (appEnv === 'development' ? 'debug' : 'info'),
   database: readDatabaseConfig(),
   // 'postgres' uses the Payment Store; 'memory' runs without a database (data is lost on restart).
   paymentStore: process.env.PAYMENT_STORE || 'memory',

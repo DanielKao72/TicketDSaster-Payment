@@ -89,3 +89,23 @@ replay the original response.
   resend the event from the dashboard.
 - `INVALID_WEBHOOK_PAYLOAD`: the body is not a Stripe event. Check that no proxy is
   rewriting it; the signature is computed over the exact raw bytes.
+
+## Structured Logs (Grafana / Loki)
+
+The payment service writes single-line JSON logs to `stdout` (collected by Grafana Alloy into Loki). Sensitive headers (`Authorization`, `Stripe-Signature`, `Cookie`, `Idempotency-Key`) and request/response bodies are redacted and never logged.
+
+### Common LogQL queries
+
+Find all error logs for the service:
+
+```logql
+{container="ninjava.payment-service"} | level="error"
+```
+
+Find all logs related to a specific payment:
+
+```logql
+{container="ninjava.payment-service"} | json | paymentId="<payment-uuid>"
+```
+
+Correlate a log line with its distributed trace in Tempo using the `trace_id` field attached to each JSON log entry.

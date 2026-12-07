@@ -5,7 +5,7 @@ const {
   NOTIFY_STATUSES,
   buildNotifyPayload,
 } = require('../../ports/outbound/BookingNotifierContract');
-
+const { NoopLogger } = require('../logging/NoopLogger');
 const MAX_RETRIES = 2;
 
 // Delays for each retry attempt (index 0 = first retry, index 1 = second retry).
@@ -28,12 +28,14 @@ class HttpBookingNotifier extends BookingNotifier {
   #notifyUrl;
   #serviceToken;
   #timeoutMs;
+  #logger;
 
-  constructor({ notifyUrl, serviceToken = null, timeoutMs = 3000 }) {
+  constructor({ notifyUrl, serviceToken = null, timeoutMs = 3000, logger = new NoopLogger() }) {
     super();
     this.#notifyUrl = notifyUrl;
     this.#serviceToken = serviceToken;
     this.#timeoutMs = timeoutMs;
+    this.#logger = logger;
   }
 
   async notifyPaymentResult(payment) {
@@ -68,9 +70,9 @@ class HttpBookingNotifier extends BookingNotifier {
 
         // 4xx: do not retry, log and bail out.
         if (response.status >= 400 && response.status < 500) {
-          console.error(
-            `[BookingNotifier] Booking rejected the notification with ${response.status} ` +
-              `for payment ${payment.id}; not retrying.`,
+          this.#logger.error(
+            { paymentId: payment.id, status: response.status },
+            'booking rejected notification; not retrying',
           );
           return;
         }
@@ -89,9 +91,13 @@ class HttpBookingNotifier extends BookingNotifier {
       }
     }
 
-    console.error(
-      `[BookingNotifier] Failed to notify Booking for payment ${payment.id} ` +
-        `after ${MAX_RETRIES + 1} attempt(s): ${lastError?.message ?? lastError}`,
+    this.#logger.error(
+      {
+        err: { message: lastError?.message ?? String(lastError) },
+        paymentId: payment.id,
+        attempts: MAX_RETRIES + 1,
+      },
+      'booking notification failed after retries',
     );
   }
 }
