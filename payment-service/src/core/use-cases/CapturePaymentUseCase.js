@@ -5,6 +5,7 @@ const {
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
+const { resolvePaymentToken } = require('./ResolvePaymentToken');
 
 const NOOP_METRICS = {
   paymentTransitioned() {},
@@ -26,7 +27,25 @@ class CapturePaymentUseCase {
 
   async execute({ userId, paymentId, idempotencyKey }) {
     const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+    return this.#capture(payment, idempotencyKey);
+  }
 
+  // Captures by payment token (PATCH /capture, issue #39). Idempotent: if the
+  // payment is already CAPTURED, returns { payment, alreadyCaptured: true } without
+  // calling the provider again.
+  async executeByToken({ userId, token, idempotencyKey }) {
+    const paymentId = resolvePaymentToken(token);
+    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+
+    if (payment.status === PaymentStatus.CAPTURED) {
+      return { payment, alreadyCaptured: true };
+    }
+
+    const saved = await this.#capture(payment, idempotencyKey ?? `capture:${payment.id}`);
+    return { payment: saved, alreadyCaptured: false };
+  }
+
+  async #capture(payment, idempotencyKey) {
     // PENDING → CAPTURED is a valid transition for one-step providers, but there is
     // no authorization to capture yet.
     if (payment.status !== PaymentStatus.AUTHORIZED) {

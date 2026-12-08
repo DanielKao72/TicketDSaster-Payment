@@ -88,3 +88,29 @@ test('only the owner can capture, and unknown payments are not found', async () 
   );
   await assert.rejects(capture(capturePayment, { id: 'missing' }), PaymentNotFoundError);
 });
+
+test('executeByToken captures an AUTHORIZED payment and is idempotent when already CAPTURED', async () => {
+  const { createPayment, capturePayment, paymentProvider } = setupCapture();
+  const payment = await createPayment.execute(PAYMENT_REQUEST);
+
+  const first = await capturePayment.executeByToken({
+    userId: USER_ID,
+    token: `pay_tok_${payment.id}`,
+  });
+  assert.strictEqual(first.payment.status, 'CAPTURED');
+  assert.strictEqual(first.alreadyCaptured, false);
+
+  let calledAgain = false;
+  paymentProvider.capture = async () => {
+    calledAgain = true;
+    return { status: 'CAPTURED', providerReference: 'unexpected' };
+  };
+
+  const second = await capturePayment.executeByToken({
+    userId: USER_ID,
+    token: `pay_tok_${payment.id}`,
+  });
+  assert.strictEqual(second.payment.status, 'CAPTURED');
+  assert.strictEqual(second.alreadyCaptured, true);
+  assert.strictEqual(calledAgain, false);
+});

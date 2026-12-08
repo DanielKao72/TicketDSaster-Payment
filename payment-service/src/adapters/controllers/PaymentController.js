@@ -181,6 +181,22 @@ class PaymentController {
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
   };
 
+  // PATCH /capture answers { status } only: Booking holds the token from /init
+  // and retries on timeout, expecting 200 { status: "CAPTURED" } even if already captured.
+  captureByToken = async (req, res) => {
+    const { payment, alreadyCaptured } = await withUseCaseSpan('payment.capture', async (span) => {
+      const result = await this.#capturePayment.executeByToken({
+        userId: req.user.id,
+        token: req.body.token,
+        idempotencyKey: req.get('Idempotency-Key'),
+      });
+      setPaymentAttributes(span, result.payment);
+      return result;
+    });
+    if (!alreadyCaptured) this.#logPayment(payment, 'capture');
+    res.status(statusAfterProviderCall(payment, 200)).json({ status: payment.status });
+  };
+
   refund = async (req, res) => {
     const payment = await withUseCaseSpan('payment.refund', async (span) => {
       const payment = await this.#refundPayment.execute({

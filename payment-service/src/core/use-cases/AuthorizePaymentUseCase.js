@@ -2,15 +2,11 @@ const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const {
   InvalidPaymentTransitionError,
-  PaymentNotFoundError,
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
+const { resolvePaymentToken } = require('./ResolvePaymentToken');
 
-// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`,
-// as POST /init issues it. A bare payment id is accepted too, for payments created
-// through POST /payments.
-const TOKEN_PREFIX = 'pay_tok_';
 const AUTHORIZABLE_STATUSES = new Set([
   PaymentStatus.INITIALIZED,
   PaymentStatus.PENDING,
@@ -21,14 +17,6 @@ const NOOP_METRICS = {
   paymentAmountRecorded() {},
   paymentDeclined() {},
 };
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function resolvePaymentToken(token) {
-  const raw = typeof token === 'string' ? token : '';
-  const paymentId = raw.startsWith(TOKEN_PREFIX) ? raw.slice(TOKEN_PREFIX.length) : raw;
-  if (!UUID_PATTERN.test(paymentId)) throw new PaymentNotFoundError();
-  return paymentId;
-}
 
 // Authorizes a payment with the buyer's card (PATCH /authorize, issue #38, ADR-004/006).
 //
