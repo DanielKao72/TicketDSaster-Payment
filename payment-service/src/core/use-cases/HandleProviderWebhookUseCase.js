@@ -1,7 +1,11 @@
 const { PaymentStatus, canTransition } = require('../domain/PaymentStatus');
 
-// FAILED and REFUNDED are terminal: a late webhook must never move a payment out of them.
-const TERMINAL_STATUSES = new Set([PaymentStatus.FAILED, PaymentStatus.REFUNDED]);
+// FAILED, REFUNDED and VOID are terminal: a late webhook must never move a payment out of them.
+const TERMINAL_STATUSES = new Set([
+  PaymentStatus.FAILED,
+  PaymentStatus.REFUNDED,
+  PaymentStatus.VOID,
+]);
 
 /**
  * Applies a provider webhook to the Payment it refers to.

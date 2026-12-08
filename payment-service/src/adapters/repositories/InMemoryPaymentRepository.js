@@ -16,12 +16,13 @@ class InMemoryPaymentRepository extends PaymentRepository {
     const snapshot = payment.toSnapshot();
     const previous = this.#snapshots.get(snapshot.id);
 
-    if (snapshot.status !== PaymentStatus.FAILED) {
+    if (snapshot.status !== PaymentStatus.FAILED && snapshot.status !== PaymentStatus.VOID) {
       const active = [...this.#snapshots.values()].some(
         (s) =>
           s.id !== snapshot.id &&
           s.sessionId === snapshot.sessionId &&
-          s.status !== PaymentStatus.FAILED,
+          s.status !== PaymentStatus.FAILED &&
+          s.status !== PaymentStatus.VOID,
       );
       if (active) throw new PaymentAlreadyExistsError(snapshot.sessionId);
     }

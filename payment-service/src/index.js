@@ -87,6 +87,7 @@ const app = buildApp({
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
+  authorizeOptions: config.authorize,
 });
 
 const server = app.listen(config.port, () => {
