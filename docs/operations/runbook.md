@@ -17,7 +17,9 @@ ORDER BY t.created_at;
 
 ## 1. PENDING payments that are too old
 
-**Symptom:** a payment stays `PENDING` after the provider already decided.
+**Symptom:** a payment stays `PENDING` after the provider already decided. The
+`payment_pending_count` and `payment_pending_age_seconds` gauges (§9) show how many
+there are and how old the oldest one is.
 
 1. Copy its `provider_reference` and open it in the Stripe Dashboard (`Payments` →
    search the `pi_...`).
@@ -111,22 +113,9 @@ and Postgres, visible in Tempo (Grafana → Explore → Tempo).
    not start and the service keeps working with no-op tracing. An exporter
    failure never affects requests.
 
-Shrine manifest (`appDefinitions/ninjava/payment-service.yml`, malevolent-shrine
-repo) — the service itself never deploys, so this is the change to ask for there:
-
-```yaml
-command:
-  - sh
-  - -c
-  - ./node_modules/.bin/knex migrate:latest && exec node --require ./src/infrastructure/observability/Telemetry.js src/index.js
-env:
-  - name: OTEL_EXPORTER_OTLP_ENDPOINT
-    value: http://observability.alloy:4318
-  - name: OTEL_SERVICE_NAME
-    value: payment-service
-  - name: OTEL_TRACES_SAMPLER
-    value: parentbased_always_on # follow Traefik's decision (sampleRate 1.0)
-```
+The service itself never deploys: the changes the Shrine manifest, Alloy and Grafana
+need (malevolent-shrine repo, lead only) are collected in
+[`docs/observability/malevolent-shrine-changes.md`](../observability/malevolent-shrine-changes.md).
 
 ## 7. VOID tokens (PATCH /authorize attempt limit)
 
@@ -161,7 +150,10 @@ Find all error logs for the service:
 {container="ninjava.payment-service"} | level="error"
 ```
 
-Find all logs related to a specific payment:
+Find all logs related to a specific payment (every API operation writes one
+`payment <status>` line with `paymentId`, `sessionId`, `status`, `operation`,
+`provider` and `declineReason`; every webhook writes `webhook processed` with
+`eventId`, `eventType`, `outcome`, `reason` and `paymentId`):
 
 ```logql
 {container="ninjava.payment-service"} | json | paymentId="<payment-uuid>"
@@ -187,10 +179,12 @@ All custom domain and integration metrics are prefixed with `payment_` and use b
 | `payment_webhook_events_total`              | counter          | `type`, `outcome` (`applied`\|`duplicate`\|`ignored`), `reason`                                                             | —                                 |
 | `payment_webhook_signature_failures_total`  | counter          | —                                                                                                                           | Signature failures rising         |
 | `payment_idempotency_total`                 | counter          | `result` (`new`\|`replayed`\|`mismatch`\|`in_progress`\|`store_error`)                                                      | —                                 |
+| `payment_pending_count`                     | observable gauge | `status` (`PENDING`)                                                                                                        | PENDING > N for 30 min            |
+| `payment_pending_age_seconds`               | observable gauge | `status` (`PENDING`); age of the oldest PENDING payment, 0 when none                                                        | PENDING > N for 30 min            |
 
 ## 10. HTTP RED, Runtime & DB Pool Alerts (Prometheus / Grafana)
 
-The service pushes OTLP metrics every 15 s to `observability.alloy:4318` (with `OTEL_METRICS_EXPORTER=otlp` in `appDefinitions/ninjava/payment-service.yml`).
+The service pushes OTLP metrics every 15 s to `observability.alloy:4318` whenever `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the metric reader is configured in `Telemetry.js`, so `OTEL_METRICS_EXPORTER` is not needed). Requests that match no route are counted under `http_route="unmatched"`, never the raw URL; `payment_rate_limit_exceeded_total` carries `route` = `/payments` or `/init`.
 
 ### Alert rules
 

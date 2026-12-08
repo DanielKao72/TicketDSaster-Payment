@@ -16,6 +16,11 @@ const AUTHORIZABLE_STATUSES = new Set([
   PaymentStatus.PENDING,
   PaymentStatus.FAILED,
 ]);
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+};
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolvePaymentToken(token) {
@@ -39,12 +44,20 @@ class AuthorizePaymentUseCase {
   #paymentProvider;
   #maxAttempts;
   #windowMs;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider, maxAttempts = 3, windowMs = 10 * 60 * 1000 }) {
+  constructor({
+    paymentRepository,
+    paymentProvider,
+    maxAttempts = 3,
+    windowMs = 10 * 60 * 1000,
+    paymentMetrics = NOOP_METRICS,
+  }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
     this.#maxAttempts = maxAttempts;
     this.#windowMs = windowMs;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, token, cardDetails, idempotencyKey, now = new Date() }) {
@@ -65,6 +78,7 @@ class AuthorizePaymentUseCase {
       throw new InvalidPaymentTransitionError(payment.status, PaymentStatus.AUTHORIZED);
     }
 
+    const previousStatus = payment.status;
     payment.recordAuthorizationAttempt({ now, windowMs: this.#windowMs });
 
     // Defensive: the count can only pass the limit without voiding if maxAttempts
@@ -72,6 +86,7 @@ class AuthorizePaymentUseCase {
     if (payment.authorizeAttempts > this.#maxAttempts) {
       payment.void();
       const voided = await this.#paymentRepository.save(payment);
+      this.#recordTransition(previousStatus, voided.status);
       return { payment: voided, status: 'VOID' };
     }
 
@@ -109,12 +124,30 @@ class AuthorizePaymentUseCase {
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
 
+    this.#recordTransition(previousStatus, saved.status);
+    if (saved.status === PaymentStatus.CAPTURED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.CAPTURED,
+      });
+    }
+    if (result.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: result.declineReason });
+    }
+
     if (saved.status === PaymentStatus.VOID) return { payment: saved, status: 'VOID' };
     if (saved.status === PaymentStatus.FAILED) return { payment: saved, status: 'DECLINED' };
     if (saved.status === PaymentStatus.PENDING) {
       return { payment: saved, status: 'PENDING', nextAction };
     }
     return { payment: saved, status: saved.status };
+  }
+
+  // A declined retry of a FAILED token stays FAILED: that is an attempt, not a
+  // transition, so only a real status change is counted.
+  #recordTransition(from, to) {
+    if (from !== to) this.#paymentMetrics.paymentTransitioned({ from, to, trigger: 'api' });
   }
 }
 

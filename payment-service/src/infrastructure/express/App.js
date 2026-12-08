@@ -2,6 +2,7 @@ const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const api = require('@opentelemetry/api');
+const { getRPCMetadata, RPCType } = require('@opentelemetry/core');
 const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
@@ -10,6 +11,7 @@ const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
 const { NoopPaymentMetrics } = require('../../adapters/metrics/NoopPaymentMetrics');
+const { NoopLogger } = require('../../adapters/logging/NoopLogger');
 const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseCase');
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
@@ -20,6 +22,18 @@ const { InitPaymentUseCase } = require('../../core/use-cases/InitPaymentUseCase'
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
+
+// One access log line per request (issue #28): the route template, never the raw
+// URL, and the user id (a UUID, not PII).
+function accessFields(req, res) {
+  return {
+    method: req.method,
+    route: req.route ? `${req.baseUrl || ''}${req.route.path}` : 'unmatched',
+    status: res.statusCode,
+    user_id: req.user?.id ?? null,
+    idempotent_replayed: res.getHeader('Idempotent-Replayed') === 'true',
+  };
+}
 
 // The composition root (src/index.js) passes the adapters here. Without them (e.g. in
 // the health test) only /health is mounted.
@@ -37,6 +51,10 @@ function buildApp({
   pinoLogger = null,
   // paymentMetrics defaults to Noop so tests that don't pass it still work.
   paymentMetrics = new NoopPaymentMetrics(),
+  // Logger port for the domain event logs (PinoLogger in src/index.js).
+  logger = new NoopLogger(),
+  // Provider name written on the domain logs (config.paymentProvider).
+  providerName = null,
 } = {}) {
   const app = express();
 
@@ -65,13 +83,11 @@ function buildApp({
             status: res.statusCode,
           }),
         },
-        customProps: (req, res) => ({
-          method: req.method,
-          route: req.route ? `${req.baseUrl || ''}${req.route.path}` : 'unmatched',
-          status: res.statusCode,
-          user_id: req.user?.id ?? null,
-          idempotent_replayed: res.getHeader('Idempotent-Replayed') === 'true',
-        }),
+        // The access fields are added only when the request ends: customProps would
+        // also run when it starts (before routing and auth), writing route, status
+        // and user_id twice on the same line.
+        customSuccessObject: (req, res, value) => ({ ...value, ...accessFields(req, res) }),
+        customErrorObject: (req, res, error, value) => ({ ...value, ...accessFields(req, res) }),
       }),
     );
   }
@@ -92,7 +108,8 @@ function buildApp({
       error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests, please try again later.' },
     },
     handler: (req, res, next, options) => {
-      rateLimitCounter.add(1, { route: '/payments' });
+      // baseUrl is the mount path (/payments or /init): a bounded label, never an id.
+      rateLimitCounter.add(1, { route: req.baseUrl || 'unmatched' });
       res.status(options.statusCode).send(options.message);
     },
     ...rateLimitOptions,
@@ -118,6 +135,8 @@ function buildApp({
         windowMs: authorizeOptions.windowMs,
       }),
       initPayment: new InitPaymentUseCase(ports),
+      logger,
+      providerName,
     });
     // Pass jwtConfig down to the routes
     app.use(buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }));
@@ -130,9 +149,22 @@ function buildApp({
         processedEventStore,
         paymentMetrics,
       }),
+      logger,
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));
   }
+
+  // No route matched. The http instrumentation takes http.route from the RPC
+  // metadata, so set it to a fixed value: 404s are counted under
+  // http_route="unmatched" instead of without a route (issue #30), and the raw URL
+  // never becomes a label.
+  app.use((req, res) => {
+    const rpcMetadata = getRPCMetadata(api.context.active());
+    if (rpcMetadata?.type === RPCType.HTTP) rpcMetadata.route = 'unmatched';
+    res.status(404).json({
+      error: { code: 'NOT_FOUND', message: `Cannot ${req.method} ${req.path}` },
+    });
+  });
 
   app.use(errorHandler);
 

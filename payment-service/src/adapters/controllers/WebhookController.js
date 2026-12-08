@@ -2,19 +2,21 @@
 // the event into the domain's vocabulary.
 const { trace, SpanStatusCode } = require('@opentelemetry/api');
 
+const { NoopLogger } = require('../logging/NoopLogger');
+
 const tracer = trace.getTracer('payment-service');
 
 // Domain span around the webhook use case (issue #29). The span carries the
 // Stripe event id/type and the outcome, so a webhook is findable in Tempo by
-// event. The Booking notification this use case fires (fire-and-forget) is started
-// inside this span's context, so its undici client span keeps this trace as its
-// parent even though the webhook response has already gone out by the time the
-// notification completes.
+// event. Each processed event also writes one info log line with its outcome
+// (issue #28).
 class WebhookController {
   #handleProviderWebhook;
+  #logger;
 
-  constructor({ handleProviderWebhook }) {
+  constructor({ handleProviderWebhook, logger = new NoopLogger() }) {
     this.#handleProviderWebhook = handleProviderWebhook;
+    this.#logger = logger;
   }
 
   receive = async (event) =>
@@ -32,6 +34,18 @@ class WebhookController {
             ? { 'payment.id': result.payment.id, 'payment.status': result.payment.status }
             : {}),
         });
+        this.#logger.info(
+          {
+            eventId: event.eventId,
+            eventType: event.type,
+            outcome: result.outcome,
+            ...(result.reason ? { reason: result.reason } : {}),
+            ...(result.payment
+              ? { paymentId: result.payment.id, status: result.payment.status }
+              : {}),
+          },
+          'webhook processed',
+        );
         return result;
       } catch (err) {
         span.recordException(err);

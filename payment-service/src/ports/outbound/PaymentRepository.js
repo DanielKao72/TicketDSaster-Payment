@@ -37,6 +37,13 @@ class PaymentRepository {
   async findByProviderReference(providerReference) {
     throw new NotImplementedError('PaymentRepository.findByProviderReference');
   }
+
+  // Resolves to { count, oldestCreatedAt } of the payments still PENDING (waiting for
+  // a provider result, e.g. 3DS), with oldestCreatedAt null when there are none. It
+  // backs the payment_pending_* gauges (issue #31).
+  async pendingSummary() {
+    throw new NotImplementedError('PaymentRepository.pendingSummary');
+  }
 }
 
 module.exports = { PaymentRepository };
