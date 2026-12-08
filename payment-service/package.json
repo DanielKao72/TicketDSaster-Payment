@@ -5,7 +5,7 @@
   "main": "src/index.js",
   "private": true,
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --require ./src/infrastructure/observability/Telemetry.js src/index.js",
     "test": "node --test",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
@@ -20,6 +20,15 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.302.0",
+    "@opentelemetry/instrumentation-express": "^0.74.1",
+    "@opentelemetry/instrumentation-http": "^0.302.0",
+    "@opentelemetry/instrumentation-pg": "^0.79.1",
+    "@opentelemetry/instrumentation-undici": "^0.36.1",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "express": "^4.22.3",
     "express-rate-limit": "^8.7.1",
     "helmet": "^8.3.0",
@@ -35,6 +44,7 @@
     "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^19.8.1",
     "@eslint/js": "^9.39.5",
+    "@opentelemetry/sdk-trace": "^3.1.2",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.13.0",

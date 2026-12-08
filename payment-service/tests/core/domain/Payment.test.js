@@ -200,3 +200,103 @@ test('transactions cannot be mutated from outside', () => {
 
   assert.strictEqual(payment.transactions.length, 0);
 });
+
+test('VOID is terminal: PENDING, AUTHORIZED and FAILED can void, nothing leaves VOID', () => {
+  const pending = Payment.create(VALID_PAYMENT);
+  const authorized = paymentIn('AUTHORIZED');
+  const failed = paymentIn('FAILED');
+  const voided = paymentIn('VOID');
+
+  pending.void();
+  // POST /init voids the previous token when the seats change, even if authorized.
+  authorized.void();
+  failed.void();
+
+  assert.strictEqual(pending.status, 'VOID');
+  assert.strictEqual(authorized.status, 'VOID');
+  assert.strictEqual(failed.status, 'VOID');
+  for (const transition of ['authorize', 'capture', 'fail', 'refund', 'void']) {
+    assert.throws(() => voided[transition](), InvalidPaymentTransitionError);
+  }
+  for (const status of ['CAPTURED', 'REFUNDED']) {
+    assert.throws(() => paymentIn(status).void(), InvalidPaymentTransitionError);
+  }
+});
+
+test('a FAILED payment can be authorized again (retry with another card)', () => {
+  const payment = paymentIn('FAILED');
+
+  payment.authorize('ch_2');
+
+  assert.strictEqual(payment.status, 'AUTHORIZED');
+  assert.strictEqual(payment.chargeReference, 'ch_2');
+});
+
+test('declined authorization attempts count and void at the limit', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 1);
+  assert.strictEqual(payment.declineReason, 'card_declined');
+  assert.strictEqual(payment.transactions.at(-1).status, 'FAILED');
+  assert.strictEqual(payment.transactions.at(-1).type, 'CHARGE');
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:01:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 2);
+
+  // The third decline in the window voids the token instead of failing it.
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:02:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'VOID');
+  assert.strictEqual(payment.authorizeAttempts, 3);
+});
+
+test('a declined attempt on a FAILED payment keeps it FAILED and retryable', () => {
+  const payment = paymentIn('FAILED');
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 1);
+});
+
+test('the attempt window resets once it expires', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+  const windowMs = 600_000;
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs });
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:09:00Z'), windowMs });
+  assert.strictEqual(payment.authorizeAttempts, 2);
+  assert.strictEqual(
+    payment.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:00:00.000Z',
+  );
+
+  // Ten minutes after the window opened, the next attempt starts a new window.
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:10:00Z'), windowMs });
+  assert.strictEqual(payment.authorizeAttempts, 1);
+  assert.strictEqual(
+    payment.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:10:00.000Z',
+  );
+});
+
+test('attempt counting round-trips through toSnapshot', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+
+  const restored = Payment.fromPersistence(payment.toSnapshot());
+
+  assert.strictEqual(restored.authorizeAttempts, 1);
+  assert.strictEqual(
+    restored.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:00:00.000Z',
+  );
+});

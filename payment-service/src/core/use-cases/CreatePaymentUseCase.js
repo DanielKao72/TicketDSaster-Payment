@@ -2,7 +2,6 @@ const { Payment } = require('../domain/Payment');
 const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const { PaymentAlreadyExistsError, ProviderUnavailableError } = require('../domain/DomainErrors');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
 // Creates the Payment of a Session and asks the provider to authorize it. A declined
 // authorization is not an error: the payment is persisted as FAILED.
@@ -17,17 +16,21 @@ const { notifyBookingSafely } = require('./NotifyBookingSafely');
 class CreatePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
-  #bookingNotifier;
 
-  constructor({ paymentRepository, paymentProvider, bookingNotifier }) {
+  constructor({ paymentRepository, paymentProvider }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
-    this.#bookingNotifier = bookingNotifier;
   }
 
   async execute({ userId, sessionId, amount, currency, paymentMethodToken, idempotencyKey }) {
     const existing = await this.#paymentRepository.findBySessionId(sessionId);
-    if (existing && existing.status !== PaymentStatus.FAILED) {
+    // FAILED and VOID payments are closed: a new payment for the Session may start
+    // (a VOID token never authorizes again, so it must not block the Session).
+    if (
+      existing &&
+      existing.status !== PaymentStatus.FAILED &&
+      existing.status !== PaymentStatus.VOID
+    ) {
       throw new PaymentAlreadyExistsError(sessionId);
     }
 
@@ -56,11 +59,6 @@ class CreatePaymentUseCase {
 
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
-
-    // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
-    // A notification failure is logged only: it must never change this response.
-    await notifyBookingSafely(this.#bookingNotifier, saved, 'CreatePaymentUseCase');
-
     return saved;
   }
 

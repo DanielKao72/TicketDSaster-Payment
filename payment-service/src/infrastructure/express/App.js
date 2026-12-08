@@ -5,13 +5,14 @@ const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
 const { errorHandler } = require('./middlewares/ErrorHandler');
+const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
-const { NoopBookingNotifier } = require('../../adapters/notifiers/NoopBookingNotifier');
 const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseCase');
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
+const { AuthorizePaymentUseCase } = require('../../core/use-cases/AuthorizePaymentUseCase');
 const { InitPaymentUseCase } = require('../../core/use-cases/InitPaymentUseCase');
 const {
   HandleProviderWebhookUseCase,
@@ -27,12 +28,16 @@ function buildApp({
   rateLimitOptions = {},
   processedEventStore,
   webhookAdapter,
-  // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
-  bookingNotifier = new NoopBookingNotifier(),
+  // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
+  authorizeOptions = {},
 } = {}) {
   const app = express();
 
   app.use(helmet());
+
+  // Every response carries the trace id (traceresponse / X-Trace-Id). It runs
+  // first so error responses get the headers too.
+  app.use(traceResponse);
 
   // Only the payment endpoints are rate limited: /health is polled by the orchestrator
   // and provider webhooks must never be dropped. src/index.js passes config.rateLimit.
@@ -55,12 +60,17 @@ function buildApp({
   app.use(healthRoutes);
 
   if (paymentRepository) {
-    const ports = { paymentRepository, paymentProvider, bookingNotifier };
+    const ports = { paymentRepository, paymentProvider };
     const paymentController = new PaymentController({
       createPayment: new CreatePaymentUseCase(ports),
       getPayment: new GetPaymentUseCase(ports),
       capturePayment: new CapturePaymentUseCase(ports),
       refundPayment: new RefundPaymentUseCase(ports),
+      authorizePayment: new AuthorizePaymentUseCase({
+        ...ports,
+        maxAttempts: authorizeOptions.maxAttempts,
+        windowMs: authorizeOptions.windowMs,
+      }),
       initPayment: new InitPaymentUseCase(ports),
     });
     // Pass jwtConfig down to the routes
@@ -72,7 +82,6 @@ function buildApp({
       handleProviderWebhook: new HandleProviderWebhookUseCase({
         paymentRepository,
         processedEventStore,
-        bookingNotifier,
       }),
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));

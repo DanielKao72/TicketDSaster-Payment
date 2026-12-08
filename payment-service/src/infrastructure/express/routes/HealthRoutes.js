@@ -12,6 +12,9 @@ const router = Router();
  *     responses:
  *       200:
  *         description: The service is up
+ *         headers:
+ *           traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *           X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *         content:
  *           application/json:
  *             schema:

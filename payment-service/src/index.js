@@ -1,4 +1,11 @@
 // Composition root: the only place that wires adapters into the app and starts the server.
+// OpenTelemetry first: the instrumentations must register before express, pg and
+// undici are required anywhere below (the same effect as `node --require` in
+// `npm start`; calling initTelemetry() here is a no-op when it already ran).
+const { initTelemetry, shutdownTelemetry } = require('./infrastructure/observability/Telemetry');
+
+initTelemetry();
+
 const Stripe = require('stripe');
 const config = require('./infrastructure/config');
 const { buildApp } = require('./infrastructure/express/App');
@@ -20,8 +27,6 @@ const { InMemoryIdempotencyStore } = require('./adapters/repositories/InMemoryId
 const {
   InMemoryProcessedEventStore,
 } = require('./adapters/repositories/InMemoryProcessedEventStore');
-const { HttpBookingNotifier } = require('./adapters/notifiers/HttpBookingNotifier');
-const { NoopBookingNotifier } = require('./adapters/notifiers/NoopBookingNotifier');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -30,6 +35,7 @@ function buildStores() {
       paymentRepository: new PostgresPaymentRepository(knex),
       idempotencyStore: new PostgresIdempotencyStore(knex),
       processedEventStore: new PostgresProcessedEventStore(knex),
+      knex,
     };
   }
   if (config.paymentStore === 'memory') {
@@ -37,6 +43,7 @@ function buildStores() {
       paymentRepository: new InMemoryPaymentRepository(),
       idempotencyStore: new InMemoryIdempotencyStore(),
       processedEventStore: new InMemoryProcessedEventStore(),
+      knex: null,
     };
   }
   throw new Error(`PAYMENT_STORE must be 'postgres' or 'memory', got '${config.paymentStore}'`);
@@ -63,17 +70,6 @@ function buildPaymentProvider() {
   throw new Error(`PAYMENT_PROVIDER must be 'fake' or 'stripe', got '${config.paymentProvider}'`);
 }
 
-function buildBookingNotifier() {
-  if (config.booking.notifyUrl) {
-    return new HttpBookingNotifier({
-      notifyUrl: config.booking.notifyUrl,
-      serviceToken: config.booking.serviceToken,
-      timeoutMs: config.booking.notifyTimeoutMs,
-    });
-  }
-  return new NoopBookingNotifier();
-}
-
 // Fail fast: refuse to start without the settings the service needs (JWT, store, provider).
 config.validateConfig();
 
@@ -83,18 +79,49 @@ const webhookAdapter = new StripeWebhookAdapter({
   webhookSecret: config.stripe.webhookSecret,
 });
 
+const { knex, ...stores } = buildStores();
+
 const app = buildApp({
-  ...buildStores(),
+  ...stores,
   paymentProvider: buildPaymentProvider(),
-  bookingNotifier: buildBookingNotifier(),
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
+  authorizeOptions: config.authorize,
 });
 
-app.listen(config.port, () => {
+const server = app.listen(config.port, () => {
   console.log(
     `Payment Service listening on port ${config.port} ` +
       `(payment store: ${config.paymentStore}, provider: ${config.paymentProvider})`,
   );
 });
+
+// Graceful shutdown (issue #29): stop accepting connections, flush buffered
+// spans to the collector, then close the database pool. Buffered spans would
+// otherwise be lost when the container stops.
+let shuttingDown = false;
+function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Payment Service received ${signal}, shutting down...`);
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+  server.close(async () => {
+    try {
+      await shutdownTelemetry();
+    } catch (err) {
+      console.error(`Failed to flush telemetry on shutdown: ${err?.message ?? err}`);
+    }
+    try {
+      if (knex) await knex.destroy();
+    } catch (err) {
+      console.error(`Failed to close the database pool on shutdown: ${err?.message ?? err}`);
+    }
+    clearTimeout(forceExit);
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

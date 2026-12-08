@@ -1,9 +1,17 @@
-// Required by Postgres when running ALTER TYPE ... ADD VALUE
+// POST /init: a payment can exist before the buyer pays, as a token for the purchase
+// session. It has no user, amount or currency yet, so those columns become nullable,
+// and it records the token, the seats it covers and when it expires.
+//
+// VOID and the one-active-payment index that excludes it already come from
+// 20261207000000 and 20261207000001 (PATCH /authorize).
+//
+// Required by Postgres when running ALTER TYPE ... ADD VALUE: this file runs without
+// the wrapping transaction so the new enum value is committed on its own. Nothing in
+// this migration uses 'INITIALIZED'.
 exports.config = { transaction: false };
 
 exports.up = async function up(knex) {
   await knex.raw("ALTER TYPE payment_status ADD VALUE IF NOT EXISTS 'INITIALIZED'");
-  await knex.raw("ALTER TYPE payment_status ADD VALUE IF NOT EXISTS 'VOID'");
 
   await knex.schema.alterTable('payments', (table) => {
     table.uuid('user_id').nullable().alter();
@@ -19,17 +27,9 @@ exports.up = async function up(knex) {
   await knex.raw(
     'ALTER TABLE payments ADD CONSTRAINT payments_amount_positive CHECK (amount IS NULL OR amount > 0)',
   );
-  await knex.raw('DROP INDEX IF EXISTS payments_one_active_per_session');
-  await knex.raw(
-    "CREATE UNIQUE INDEX payments_one_active_per_session ON payments (session_id) WHERE status NOT IN ('FAILED', 'VOID')",
-  );
 };
 
 exports.down = async function down(knex) {
-  await knex.raw('DROP INDEX IF EXISTS payments_one_active_per_session');
-  await knex.raw(
-    "CREATE UNIQUE INDEX payments_one_active_per_session ON payments (session_id) WHERE status <> 'FAILED'",
-  );
   await knex.raw('ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_amount_positive');
   await knex.raw('ALTER TABLE payments ADD CONSTRAINT payments_amount_positive CHECK (amount > 0)');
 
@@ -41,4 +41,7 @@ exports.down = async function down(knex) {
     table.bigInteger('amount').notNullable().alter();
     table.specificType('currency', 'char(3)').notNullable().alter();
   });
+
+  // Postgres cannot drop an enum value: 'INITIALIZED' stays a valid payment_status
+  // after rolling back, which is harmless once no code writes it.
 };
