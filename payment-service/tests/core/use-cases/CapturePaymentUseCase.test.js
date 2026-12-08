@@ -1,11 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { USER_ID, OTHER_USER_ID, PAYMENT_REQUEST, setup } = require('./Fixtures');
+const { PAYMENT_REQUEST, setup } = require('./Fixtures');
 const { CapturePaymentUseCase } = require('../../../src/core/use-cases/CapturePaymentUseCase');
+const { AuthorizePaymentUseCase } = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
+const { Payment } = require('../../../src/core/domain/Payment');
 const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
-  PaymentAccessDeniedError,
 } = require('../../../src/core/domain/DomainErrors');
 
 function setupCapture(overrides) {
@@ -15,7 +16,6 @@ function setupCapture(overrides) {
 
 function capture(capturePayment, payment, overrides = {}) {
   return capturePayment.execute({
-    userId: USER_ID,
     paymentId: payment.id,
     idempotencyKey: 'capture-1',
     ...overrides,
@@ -78,25 +78,43 @@ test('a declined capture fails the payment', async () => {
   assert.strictEqual(result.declineReason, 'expired_authorization');
 });
 
-test('only the owner can capture, and unknown payments are not found', async () => {
+test('Booking captures without a user (anonymous buyer); unknown payments are not found', async () => {
   const { createPayment, capturePayment } = setupCapture();
   const payment = await createPayment.execute(PAYMENT_REQUEST);
 
-  await assert.rejects(
-    capture(capturePayment, payment, { userId: OTHER_USER_ID }),
-    PaymentAccessDeniedError,
-  );
+  // Issue #40: no owner check, the route is internal (tailnet only).
+  const captured = await capture(capturePayment, payment);
+  assert.strictEqual(captured.status, 'CAPTURED');
   await assert.rejects(capture(capturePayment, { id: 'missing' }), PaymentNotFoundError);
 });
 
-test('executeByToken captures an AUTHORIZED payment and is idempotent when already CAPTURED', async () => {
-  const { createPayment, capturePayment, paymentProvider } = setupCapture();
-  const payment = await createPayment.execute(PAYMENT_REQUEST);
-
-  const first = await capturePayment.executeByToken({
-    userId: USER_ID,
-    token: `pay_tok_${payment.id}`,
+// A purchase session's payment, issued by POST /init and authorized by PATCH /authorize.
+async function authorizedSessionPayment({ paymentRepository, paymentProvider }) {
+  const payment = await paymentRepository.save(
+    Payment.init({
+      purchaseId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001',
+      eventSeatIds: ['A1'],
+      expiresAt: '2030-01-01T00:00:00Z',
+      amount: 150000,
+      currency: 'MXN',
+    }),
+  );
+  const authorizePayment = new AuthorizePaymentUseCase({ paymentRepository, paymentProvider });
+  const { payment: authorized } = await authorizePayment.execute({
+    token: payment.token,
+    cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    idempotencyKey: 'authorize-1',
   });
+  return authorized;
+}
+
+test('executeByToken captures an AUTHORIZED payment and is idempotent when already CAPTURED', async () => {
+  const deps = setupCapture();
+  const { capturePayment, paymentProvider } = deps;
+  const payment = await authorizedSessionPayment(deps);
+  assert.strictEqual(payment.status, 'AUTHORIZED');
+
+  const first = await capturePayment.executeByToken({ token: payment.token });
   assert.strictEqual(first.payment.status, 'CAPTURED');
   assert.strictEqual(first.alreadyCaptured, false);
 
@@ -106,11 +124,17 @@ test('executeByToken captures an AUTHORIZED payment and is idempotent when alrea
     return { status: 'CAPTURED', providerReference: 'unexpected' };
   };
 
-  const second = await capturePayment.executeByToken({
-    userId: USER_ID,
-    token: `pay_tok_${payment.id}`,
-  });
+  const second = await capturePayment.executeByToken({ token: payment.token });
   assert.strictEqual(second.payment.status, 'CAPTURED');
   assert.strictEqual(second.alreadyCaptured, true);
   assert.strictEqual(calledAgain, false);
+});
+
+test('executeByToken rejects an unknown token and a bare or id-derived token', async () => {
+  const deps = setupCapture();
+  const payment = await authorizedSessionPayment(deps);
+
+  for (const token of ['pay_tok_unknown', payment.id, `pay_tok_${payment.id}`]) {
+    await assert.rejects(deps.capturePayment.executeByToken({ token }), PaymentNotFoundError);
+  }
 });

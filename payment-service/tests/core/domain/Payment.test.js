@@ -245,9 +245,8 @@ test('an AUTHORIZED payment voids only once the provider released the hold', () 
   }
 });
 
-test('Payment.init issues an INITIALIZED pay_tok_<id> token with its seats and expiry', () => {
+test('Payment.init issues an INITIALIZED random token with its seats and expiry', () => {
   const payment = Payment.init({
-    userId: VALID_PAYMENT.userId,
     purchaseId: VALID_PAYMENT.sessionId,
     eventSeatIds: ['seat-2', 'seat-1'],
     expiresAt: '2026-12-07T20:00:00Z',
@@ -256,12 +255,23 @@ test('Payment.init issues an INITIALIZED pay_tok_<id> token with its seats and e
   });
 
   assert.strictEqual(payment.status, 'INITIALIZED');
-  assert.strictEqual(payment.token, `pay_tok_${payment.id}`);
-  assert.strictEqual(payment.userId, VALID_PAYMENT.userId);
+  // 256 random bits in base64url, never derived from the payment id (issue #40).
+  assert.match(payment.token, /^pay_tok_[A-Za-z0-9_-]{43}$/);
+  assert.ok(!payment.token.includes(payment.id));
+  // The buyer is anonymous: a purchase-flow payment has no user.
+  assert.strictEqual(payment.userId, null);
   assert.strictEqual(payment.sessionId, VALID_PAYMENT.sessionId);
   assert.strictEqual(payment.expiresAt, '2026-12-07T20:00:00.000Z');
   assert.ok(payment.hasSameSeats(['seat-1', 'seat-2']));
   assert.ok(!payment.hasSameSeats(['seat-1']));
+  const other = Payment.init({
+    purchaseId: VALID_PAYMENT.sessionId,
+    eventSeatIds: ['seat-1'],
+    expiresAt: '2026-12-07T20:00:00Z',
+    amount: 150000,
+    currency: 'MXN',
+  });
+  assert.notStrictEqual(other.token, payment.token);
   assert.throws(
     () => Payment.init({ ...VALID_PAYMENT, purchaseId: VALID_PAYMENT.sessionId, amount: 0 }),
     InvalidMoneyError,

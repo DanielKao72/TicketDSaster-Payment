@@ -111,6 +111,7 @@ const app = buildApp({
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
   authorizeOptions: config.authorize,
+  corsOptions: config.cors,
   pinoLogger,
   logger,
   providerName: config.paymentProvider,

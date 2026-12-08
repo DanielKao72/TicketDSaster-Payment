@@ -1,22 +1,17 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { USER_ID, OTHER_USER_ID, setup } = require('./Fixtures');
+const { setup } = require('./Fixtures');
 const { InitPaymentUseCase } = require('../../../src/core/use-cases/InitPaymentUseCase');
-const {
-  AuthorizePaymentUseCase,
-  resolvePaymentToken,
-} = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
+const { AuthorizePaymentUseCase } = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
 const { CapturePaymentUseCase } = require('../../../src/core/use-cases/CapturePaymentUseCase');
 const {
   InvalidPaymentTransitionError,
-  PaymentAccessDeniedError,
   ProviderUnavailableError,
 } = require('../../../src/core/domain/DomainErrors');
 
 const PURCHASE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 const INIT_REQUEST = {
-  userId: USER_ID,
   purchaseId: PURCHASE_ID,
   expiresAt: '2026-12-07T20:00:00.000Z',
   eventSeatIds: ['seat-1', 'seat-2'],
@@ -36,23 +31,22 @@ function setupInit(overrides) {
 
 async function authorizeToken({ authorizePayment }, token, key = 'authorize-1') {
   return authorizePayment.execute({
-    userId: USER_ID,
     token,
     cardDetails: GOOD_CARD,
     idempotencyKey: key,
   });
 }
 
-test('issues an INITIALIZED pay_tok_<paymentId> token owned by the buyer', async () => {
+test('issues an INITIALIZED random token with no user (anonymous buyer)', async () => {
   const { initPayment } = setupInit();
 
   const { created, payment } = await initPayment.execute(INIT_REQUEST);
 
   assert.strictEqual(created, true);
   assert.strictEqual(payment.status, 'INITIALIZED');
-  assert.strictEqual(payment.token, `pay_tok_${payment.id}`);
-  assert.strictEqual(resolvePaymentToken(payment.token), payment.id);
-  assert.strictEqual(payment.userId, USER_ID);
+  assert.match(payment.token, /^pay_tok_[A-Za-z0-9_-]{43}$/);
+  assert.ok(!payment.token.includes(payment.id), 'the token is not derived from the id');
+  assert.strictEqual(payment.userId, null);
   assert.strictEqual(payment.amount, 150000);
   assert.strictEqual(payment.expiresAt, INIT_REQUEST.expiresAt);
 });
@@ -100,7 +94,6 @@ test('a declined (FAILED) token is voided when replaced, so it cannot be retried
   const { initPayment, authorizePayment, paymentRepository } = setupInit();
   const first = await initPayment.execute(INIT_REQUEST);
   const declined = await authorizePayment.execute({
-    userId: USER_ID,
     token: first.payment.token,
     cardDetails: { number: '4000000000000002', expiry: '12/30', cvv: '123' },
     idempotencyKey: 'authorize-decline',
@@ -181,7 +174,6 @@ test('a captured payment cannot be replaced (409)', async () => {
   const { payment } = await deps.initPayment.execute(INIT_REQUEST);
   await authorizeToken(deps, payment.token);
   await deps.capturePayment.execute({
-    userId: USER_ID,
     paymentId: payment.id,
     idempotencyKey: 'capture-1',
   });
@@ -191,17 +183,4 @@ test('a captured payment cannot be replaced (409)', async () => {
     InvalidPaymentTransitionError,
   );
   assert.strictEqual(deps.paymentProvider.calls.voidAuthorization, 0);
-});
-
-test('another buyer cannot read or replace the purchase session token (403)', async () => {
-  const { initPayment, paymentRepository } = setupInit();
-  const { payment } = await initPayment.execute(INIT_REQUEST);
-
-  for (const eventSeatIds of [INIT_REQUEST.eventSeatIds, ['seat-3']]) {
-    await assert.rejects(
-      () => initPayment.execute({ ...INIT_REQUEST, userId: OTHER_USER_ID, eventSeatIds }),
-      PaymentAccessDeniedError,
-    );
-  }
-  assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'INITIALIZED');
 });

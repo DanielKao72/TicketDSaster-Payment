@@ -1,10 +1,11 @@
 const { Payment } = require('../domain/Payment');
 const { PaymentStatus } = require('../domain/PaymentStatus');
-const { PaymentAccessDeniedError, ProviderUnavailableError } = require('../domain/DomainErrors');
+const { ProviderUnavailableError } = require('../domain/DomainErrors');
 
 // Issues the payment token of a purchase session (POST /init). Booking calls it when
-// the session starts, forwarding the buyer's JWT; the Front then authorizes the token
-// with the buyer's card (PATCH /authorize).
+// the session starts; the buyer is anonymous, so there is no user to check (issue #40:
+// the route is internal, reachable only inside the tailnet). The Front then authorizes
+// the token with the buyer's card (PATCH /authorize).
 //
 // Idempotent per purchaseId and seats: while the token is not VOID, the same seats
 // get the same token back. Different seats (or a VOID token) replace it: the previous
@@ -25,12 +26,10 @@ class InitPaymentUseCase {
     this.#paymentMetrics = paymentMetrics;
   }
 
-  async execute({ userId, purchaseId, expiresAt, eventSeatIds, amount, currency }) {
+  async execute({ purchaseId, expiresAt, eventSeatIds, amount, currency }) {
     const existing = await this.#paymentRepository.findBySessionId(purchaseId);
 
     if (existing) {
-      if (existing.userId !== userId) throw new PaymentAccessDeniedError();
-
       if (existing.token && !existing.isVoid && existing.hasSameSeats(eventSeatIds)) {
         return { created: false, payment: existing };
       }
@@ -39,7 +38,6 @@ class InitPaymentUseCase {
     }
 
     const payment = Payment.init({
-      userId,
       purchaseId,
       eventSeatIds,
       expiresAt,

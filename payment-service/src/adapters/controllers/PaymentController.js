@@ -125,12 +125,17 @@ class PaymentController {
 
   init = async (req, res) => {
     const { created, payment } = await withUseCaseSpan('payment.init', async (span) => {
-      const result = await this.#initPayment.execute({ ...req.body, userId: req.user.id });
+      const result = await this.#initPayment.execute(req.body);
       setPaymentAttributes(span, result.payment);
       return result;
     });
     if (created) this.#logPayment(payment, 'init');
-    res.status(created ? 201 : 200).json({ token: payment.token, expiresAt: payment.expiresAt });
+    // paymentId: Booking captures with it, and the random token no longer carries it (#40).
+    res.status(created ? 201 : 200).json({
+      token: payment.token,
+      expiresAt: payment.expiresAt,
+      paymentId: payment.id,
+    });
   };
 
   create = async (req, res) => {
@@ -170,7 +175,6 @@ class PaymentController {
   capture = async (req, res) => {
     const payment = await withUseCaseSpan('payment.capture', async (span) => {
       const payment = await this.#capturePayment.execute({
-        userId: req.user.id,
         paymentId: req.params.paymentId,
         idempotencyKey: req.get('Idempotency-Key'),
       });
@@ -186,7 +190,6 @@ class PaymentController {
   captureByToken = async (req, res) => {
     const { payment, alreadyCaptured } = await withUseCaseSpan('payment.capture', async (span) => {
       const result = await this.#capturePayment.executeByToken({
-        userId: req.user.id,
         token: req.body.token,
         idempotencyKey: req.get('Idempotency-Key'),
       });
@@ -218,7 +221,6 @@ class PaymentController {
       'payment.authorize',
       async (span) => {
         const result = await this.#authorizePayment.execute({
-          userId: req.user.id,
           token: req.body.token,
           cardDetails: req.body.cardDetails,
           idempotencyKey: req.get('Idempotency-Key'),

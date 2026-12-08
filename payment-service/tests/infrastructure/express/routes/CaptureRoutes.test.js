@@ -1,6 +1,5 @@
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
-const jwt = require('jsonwebtoken');
 const { buildApp } = require('../../../../src/infrastructure/express/App');
 const {
   InMemoryPaymentRepository,
@@ -11,8 +10,6 @@ const {
 const { FakePaymentProvider } = require('../../../../src/adapters/providers/FakePaymentProvider');
 
 const JWT_SECRET = 'test-secret';
-const FAN_ID = '00000000-0000-4000-8000-000000000001';
-const OTHER_FAN_ID = '00000000-0000-4000-8000-000000000002';
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 const DECLINE_CARD = { number: '4000000000000002', expiry: '12/30', cvv: '123' };
@@ -21,16 +18,13 @@ let server;
 let baseUrl;
 let paymentProvider;
 
-function tokenFor(sub = FAN_ID, role = 'Fan', options = { expiresIn: '5m' }) {
-  return jwt.sign({ sub, role }, JWT_SECRET, options);
-}
-
-function request(path, { method = 'GET', body, key, token = tokenFor(), headers = {} } = {}) {
+// The purchase flow carries no JWT (issue #40): Booking calls /init and /capture from
+// inside the tailnet, and the Front authorizes with the token alone.
+function request(path, { method = 'GET', body, key, headers = {} } = {}) {
   return fetch(`${baseUrl}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(key ? { 'Idempotency-Key': key } : {}),
       ...headers,
     },
@@ -50,7 +44,7 @@ async function initAndAuthorize({ card = GOOD_CARD } = {}) {
       currency: 'MXN',
     },
   });
-  const { token } = await initRes.json();
+  const { token, paymentId } = await initRes.json();
   if (card) {
     await request('/authorize', {
       method: 'PATCH',
@@ -58,7 +52,7 @@ async function initAndAuthorize({ card = GOOD_CARD } = {}) {
       body: { token, cardDetails: card },
     });
   }
-  return token;
+  return { token, paymentId };
 }
 
 beforeEach(async () => {
@@ -80,7 +74,7 @@ afterEach(async () => {
 });
 
 test('PATCH /capture captures an AUTHORIZED token and returns 200 { status: "CAPTURED" }', async () => {
-  const token = await initAndAuthorize();
+  const { token } = await initAndAuthorize();
 
   const res = await request('/capture', {
     method: 'PATCH',
@@ -92,7 +86,7 @@ test('PATCH /capture captures an AUTHORIZED token and returns 200 { status: "CAP
 });
 
 test('PATCH /capture is idempotent when called again with an already CAPTURED token', async () => {
-  const token = await initAndAuthorize();
+  const { token } = await initAndAuthorize();
 
   const first = await request('/capture', { method: 'PATCH', body: { token } });
   assert.strictEqual(first.status, 200);
@@ -110,11 +104,11 @@ test('PATCH /capture is idempotent when called again with an already CAPTURED to
 });
 
 test('PATCH /capture returns 409 when token is INITIALIZED or declined', async () => {
-  const initToken = await initAndAuthorize({ card: null });
+  const { token: initToken } = await initAndAuthorize({ card: null });
   const resInit = await request('/capture', { method: 'PATCH', body: { token: initToken } });
   assert.strictEqual(resInit.status, 409);
 
-  const declinedToken = await initAndAuthorize({ card: DECLINE_CARD });
+  const { token: declinedToken } = await initAndAuthorize({ card: DECLINE_CARD });
   const resDeclined = await request('/capture', {
     method: 'PATCH',
     body: { token: declinedToken },
@@ -122,27 +116,27 @@ test('PATCH /capture returns 409 when token is INITIALIZED or declined', async (
   assert.strictEqual(resDeclined.status, 409);
 });
 
-test('PATCH /capture returns 404 for unknown or malformed token', async () => {
-  const res = await request('/capture', {
-    method: 'PATCH',
-    body: { token: 'pay_tok_00000000-0000-4000-8000-000000000099' },
-  });
-  assert.strictEqual(res.status, 404);
+test('PATCH /capture returns 404 for an unknown token, a bare payment id or pay_tok_<id>', async () => {
+  const { paymentId } = await initAndAuthorize();
+
+  for (const token of ['pay_tok_unknown', paymentId, `pay_tok_${paymentId}`]) {
+    const res = await request('/capture', { method: 'PATCH', body: { token } });
+    assert.strictEqual(res.status, 404, token);
+  }
 });
 
-test('PATCH /capture returns 403 for another user token and 400 for invalid body', async () => {
-  const token = await initAndAuthorize();
-
-  const forbidden = await request('/capture', {
-    method: 'PATCH',
-    token: tokenFor(OTHER_FAN_ID),
-    body: { token },
-  });
-  assert.strictEqual(forbidden.status, 403);
+test('PATCH /capture needs no JWT and returns 400 for an invalid body', async () => {
+  const { token } = await initAndAuthorize();
 
   const badBody = await request('/capture', {
     method: 'PATCH',
     body: { token, extra: true },
   });
   assert.strictEqual(badBody.status, 400);
+
+  const missing = await request('/capture', { method: 'PATCH', body: {} });
+  assert.strictEqual(missing.status, 400);
+
+  const res = await request('/capture', { method: 'PATCH', body: { token } });
+  assert.strictEqual(res.status, 200);
 });

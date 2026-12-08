@@ -29,10 +29,11 @@ In the container diagram, the Payment Service sits within the **Auth & Payments 
 
 | Source | Via | Description |
 |---|---|---|
-| `Booking Service` | HTTP (+ propagated JWT) | Leverage Payment: starts the charge for a ticket purchase |
+| `Booking Service` | HTTP inside the tailnet, no credential (`/init`, capture); propagated Fan JWT on `/payments` and refund | Leverage Payment: starts the charge for a ticket purchase |
+| `D-Saster Front` | HTTPS from the browser (CORS allowlist), authenticated by the payment token | `PATCH /authorize`: authorizes the purchase session's token with the buyer's card |
 | `External Payment Service` (Stripe) | HTTP webhook, `Stripe-Signature` over the raw body | Reports asynchronous results (`payment_intent.*`, `charge.refunded`) that resolve PENDING payments |
 
-> Frontends (`D-Saster Front`, `Backstage`) do **not** call the Payment Service directly. The purchase flow is orchestrated by the `Booking Service`, which delegates the charge to this service.
+> The purchase flow is orchestrated by the `Booking Service`, which delegates the charge to this service. The only call a frontend makes is `PATCH /authorize` from the `D-Saster Front` ("Authorize card payment" in the Purchase flow - Revisited diagram); `Backstage` never calls it.
 
 ### Outbound flows
 
@@ -52,7 +53,9 @@ flowchart LR
   Store[("Payment Store<br/>payments · transactions<br/>idempotency_keys<br/>processed_provider_events")]
   Stripe["Stripe<br/>(external payment provider)"]
 
-  Booking -->|"HTTPS + JWT<br/>POST /payments · /capture · /refund"| Payment
+  Front["D-Saster Front"]
+  Booking -->|"tailnet, no credential<br/>POST /init · /capture"| Payment
+  Front -->|"HTTPS, payment token<br/>PATCH /authorize"| Payment
   Payment -->|"authorize · capture · refund<br/>timeouts + retries, same idempotency key"| Stripe
   Payment -->|"read / write"| Store
   Stripe -->|"webhook POST /webhooks/payments<br/>Stripe-Signature over the raw body"| Payment
@@ -73,7 +76,12 @@ flowchart LR
 
 ### Token consumption
 
-The Payment Service does **not** issue tokens. It trusts the JWT issued by the `Auth Service`, propagated by the `Booking Service` on each request, and only validates its signature and claims (`sub`, `role`) to know on whose behalf the payment is made.
+The Payment Service does **not** issue JWTs. On the Fan endpoints (`POST /payments`, `GET /payments*`, refund) it trusts the JWT issued by the `Auth Service`, propagated by the `Booking Service`, and only validates its signature and claims (`sub`, `role`) to know on whose behalf the payment is made.
+
+The purchase flow has no buyer account (C1: the buyer only gives a name and an email), so no JWT exists for it (issue #40):
+
+- **Booking → `POST /init`, `POST /payments/{paymentId}/capture`:** no credential. These routes are trusted by the network: they must be reachable only inside the tailnet, never from the Front or the internet. A payment issued by `/init` has no user (`user_id` is `NULL`).
+- **Front → `PATCH /authorize`:** the payment token `/init` issued is the credential. It is 256 random bits, never derived from the payment id (which appears in logs and responses), and only an issued token resolves to a payment. The browser origin must be in `CORS_ALLOWED_ORIGINS`, and the route is rate limited per client IP.
 
 ## Design notes
 

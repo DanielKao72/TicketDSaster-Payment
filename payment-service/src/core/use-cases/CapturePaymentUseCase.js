@@ -2,10 +2,9 @@ const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const {
   InvalidPaymentTransitionError,
+  PaymentNotFoundError,
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
-const { loadOwnedPayment } = require('./LoadOwnedPayment');
-const { resolvePaymentToken } = require('./ResolvePaymentToken');
 
 const NOOP_METRICS = {
   paymentTransitioned() {},
@@ -13,7 +12,9 @@ const NOOP_METRICS = {
   paymentDeclined() {},
 };
 
-// Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed).
+// Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed). The
+// buyer is anonymous, so there is no owner to check: the route is internal, reachable
+// only inside the tailnet (issue #40).
 class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
@@ -25,17 +26,18 @@ class CapturePaymentUseCase {
     this.#paymentMetrics = paymentMetrics;
   }
 
-  async execute({ userId, paymentId, idempotencyKey }) {
-    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+  async execute({ paymentId, idempotencyKey }) {
+    const payment = await this.#paymentRepository.findById(paymentId);
+    if (!payment) throw new PaymentNotFoundError();
     return this.#capture(payment, idempotencyKey);
   }
 
-  // Captures by payment token (PATCH /capture, issue #39). Idempotent: if the
-  // payment is already CAPTURED, returns { payment, alreadyCaptured: true } without
-  // calling the provider again.
-  async executeByToken({ userId, token, idempotencyKey }) {
-    const paymentId = resolvePaymentToken(token);
-    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+  // Captures by payment token (PATCH /capture, issue #39). Booking holds the token
+  // from /init. Idempotent: if the payment is already CAPTURED, returns
+  // { payment, alreadyCaptured: true } without calling the provider again.
+  async executeByToken({ token, idempotencyKey }) {
+    const payment = await this.#paymentRepository.findByToken(token);
+    if (!payment) throw new PaymentNotFoundError();
 
     if (payment.status === PaymentStatus.CAPTURED) {
       return { payment, alreadyCaptured: true };

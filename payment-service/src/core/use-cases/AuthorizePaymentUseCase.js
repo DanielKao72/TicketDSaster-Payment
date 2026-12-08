@@ -2,10 +2,9 @@ const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const {
   InvalidPaymentTransitionError,
+  PaymentNotFoundError,
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
-const { loadOwnedPayment } = require('./LoadOwnedPayment');
-const { resolvePaymentToken } = require('./ResolvePaymentToken');
 
 const AUTHORIZABLE_STATUSES = new Set([
   PaymentStatus.INITIALIZED,
@@ -19,6 +18,10 @@ const NOOP_METRICS = {
 };
 
 // Authorizes a payment with the buyer's card (PATCH /authorize, issue #38, ADR-004/006).
+//
+// The buyer is anonymous and the Front calls without a JWT, so the token POST /init
+// issued is the credential (issue #40): only a token that was issued resolves to a
+// payment. It is random, so knowing a payment id is not enough to authorize it.
 //
 // The token persists across declined attempts: a decline keeps the payment retryable
 // (FAILED) and counts the attempt; at the limit the token becomes VOID. Each attempt
@@ -48,9 +51,9 @@ class AuthorizePaymentUseCase {
     this.#paymentMetrics = paymentMetrics;
   }
 
-  async execute({ userId, token, cardDetails, idempotencyKey, now = new Date() }) {
-    const paymentId = resolvePaymentToken(token);
-    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+  async execute({ token, cardDetails, idempotencyKey, now = new Date() }) {
+    const payment = await this.#paymentRepository.findByToken(token);
+    if (!payment) throw new PaymentNotFoundError();
 
     // Already authorized (by this or an earlier call): answer 200 again.
     if (payment.status === PaymentStatus.AUTHORIZED) {
@@ -139,4 +142,4 @@ class AuthorizePaymentUseCase {
   }
 }
 
-module.exports = { AuthorizePaymentUseCase, resolvePaymentToken };
+module.exports = { AuthorizePaymentUseCase };

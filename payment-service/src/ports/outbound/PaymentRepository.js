@@ -32,6 +32,12 @@ class PaymentRepository {
     throw new NotImplementedError('PaymentRepository.findBySessionId');
   }
 
+  // Resolves to the Payment that POST /init issued that token to (the credential the
+  // Front sends to PATCH /authorize), or null.
+  async findByToken(token) {
+    throw new NotImplementedError('PaymentRepository.findByToken');
+  }
+
   // Resolves to the Payment that owns a Transaction with that provider reference
   // (the one the provider sends back in its webhooks), or null.
   async findByProviderReference(providerReference) {
