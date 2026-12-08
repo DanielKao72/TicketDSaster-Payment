@@ -1,11 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { USER_ID, OTHER_USER_ID, PAYMENT_REQUEST, setup } = require('./Fixtures');
+const { PAYMENT_REQUEST, setup } = require('./Fixtures');
 const { CapturePaymentUseCase } = require('../../../src/core/use-cases/CapturePaymentUseCase');
 const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
-  PaymentAccessDeniedError,
 } = require('../../../src/core/domain/DomainErrors');
 
 function setupCapture(overrides) {
@@ -15,7 +14,6 @@ function setupCapture(overrides) {
 
 function capture(capturePayment, payment, overrides = {}) {
   return capturePayment.execute({
-    userId: USER_ID,
     paymentId: payment.id,
     idempotencyKey: 'capture-1',
     ...overrides,
@@ -78,13 +76,12 @@ test('a declined capture fails the payment', async () => {
   assert.strictEqual(result.declineReason, 'expired_authorization');
 });
 
-test('only the owner can capture, and unknown payments are not found', async () => {
+test('Booking captures without a user (anonymous buyer); unknown payments are not found', async () => {
   const { createPayment, capturePayment } = setupCapture();
   const payment = await createPayment.execute(PAYMENT_REQUEST);
 
-  await assert.rejects(
-    capture(capturePayment, payment, { userId: OTHER_USER_ID }),
-    PaymentAccessDeniedError,
-  );
+  // Issue #40: no owner check, the route is internal (tailnet only).
+  const captured = await capture(capturePayment, payment);
+  assert.strictEqual(captured.status, 'CAPTURED');
   await assert.rejects(capture(capturePayment, { id: 'missing' }), PaymentNotFoundError);
 });

@@ -87,6 +87,11 @@ class PostgresPaymentRepository extends PaymentRepository {
     return this.#find(this.#knex, { session_id: sessionId });
   }
 
+  async findByToken(token) {
+    if (!token) return null;
+    return this.#find(this.#knex, { token });
+  }
+
   async pendingSummary() {
     const row = await this.#knex('payments')
       .where({ status: 'PENDING' })

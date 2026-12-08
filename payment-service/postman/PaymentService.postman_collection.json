@@ -2350,7 +2350,7 @@
           ]
         },
         {
-          "name": "Capturar el pago de otro usuario",
+          "name": "Reembolsar el pago de otro usuario",
           "request": {
             "method": "POST",
             "auth": {
@@ -2366,13 +2366,13 @@
             "header": [
               {
                 "key": "Idempotency-Key",
-                "value": "{{runId}}-auth-other-capture"
+                "value": "{{runId}}-auth-other-refund"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/payments/{{retryPaymentId}}/capture",
+              "raw": "{{baseUrl}}/payments/{{retryPaymentId}}/refund",
               "host": ["{{baseUrl}}"],
-              "path": ["payments", "{{retryPaymentId}}", "capture"]
+              "path": ["payments", "{{retryPaymentId}}", "refund"]
             }
           },
           "event": [

@@ -70,7 +70,7 @@ La migración `20261106000000_add_payment_audit_log.js` agrega:
 | Tabla `payment_audit_log` | Una fila por cada pago creado, cada cambio de `status` o `decline_reason`, cada transacción nueva y cada borrado. Guarda la fila anterior y la nueva (JSON), el rol de base de datos (`session_user`), `application_name` y la hora exacta. No tiene llave foránea, así que sobrevive al borrado del pago |
 | Trigger de auditoría (`SECURITY DEFINER`) | Escribe en la bitácora aunque el rol del servicio no tenga permiso de `INSERT` sobre ella; así el servicio no puede escribir entradas falsas |
 | `transactions` solo se agregan | Un `UPDATE` sobre `transactions` siempre falla. Un cambio de estado del proveedor se registra como una transacción nueva, como ya hace el dominio |
-| Identidad financiera fija | El `id`, la sesión, el usuario, el monto, la moneda y `created_at` de un pago no pueden cambiar |
+| Identidad financiera fija | El `id`, la sesión, el usuario, el monto, la moneda y `created_at` de un pago no pueden cambiar. Desde `20261209000000_allow_anonymous_payments.js` (#40) el usuario puede ser `NULL`: el comprador del flujo de compra es anónimo y un pago de `POST /init` no tiene usuario. Esa migración no se puede revertir mientras exista un pago sin usuario |
 | Borrados protegidos | `DELETE` y `TRUNCATE` sobre `payments`, `transactions` y `payment_audit_log` fallan, salvo dentro de una transacción que haga `SET LOCAL payment_store.allow_delete = on`. Hoy solo lo hacen los seeds de desarrollo; lo usará la futura depuración por retención |
 
 Las pruebas `tests/db/PaymentAuditLog.test.js` lo comprueban contra Postgres real.

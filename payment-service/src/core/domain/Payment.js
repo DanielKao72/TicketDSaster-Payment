@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { createMoney } = require('./Money');
 const { PaymentStatus, canTransition } = require('./PaymentStatus');
 const { TransactionType, TransactionStatus, createTransaction } = require('./Transaction');
@@ -68,17 +68,18 @@ class Payment {
   }
 
   // POST /init: the payment token of a purchase session, before the buyer pays. The
-  // token is the one PATCH /authorize resolves (booking-payment-expectations.yml):
-  // `pay_tok_<paymentId>`. It belongs to the buyer whose JWT Booking forwarded.
-  static init({ userId, purchaseId, eventSeatIds, expiresAt, amount, currency }) {
-    const id = randomUUID();
+  // buyer is anonymous (C1: only a name and an email, no account), so the payment has
+  // no user and the token is the only credential PATCH /authorize accepts (issue #40).
+  // It is random (256 bits), never derived from the payment id, which shows up in
+  // logs and responses: `pay_tok_<43 base64url characters>`.
+  static init({ purchaseId, eventSeatIds, expiresAt, amount, currency }) {
     return new Payment({
-      id,
+      id: randomUUID(),
       sessionId: purchaseId,
-      userId,
+      userId: null,
       amount,
       currency,
-      token: `${PAYMENT_TOKEN_PREFIX}${id}`,
+      token: `${PAYMENT_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`,
       eventSeatIds,
       expiresAt,
       status: PaymentStatus.INITIALIZED,

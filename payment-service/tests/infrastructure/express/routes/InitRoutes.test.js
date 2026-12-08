@@ -1,7 +1,6 @@
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const jwt = require('jsonwebtoken');
 const { buildApp } = require('../../../../src/infrastructure/express/App');
 const {
   InMemoryPaymentRepository,
@@ -12,8 +11,6 @@ const {
 const { FakePaymentProvider } = require('../../../../src/adapters/providers/FakePaymentProvider');
 
 const JWT_SECRET = 'test-secret';
-const FAN_ID = '00000000-0000-4000-8000-000000000001';
-const OTHER_FAN_ID = '00000000-0000-4000-8000-000000000002';
 const EXPIRES_AT = '2026-12-07T20:00:00.000Z';
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 
@@ -22,19 +19,13 @@ let server;
 let baseUrl;
 let keySeq = 0;
 
-function tokenFor(sub = FAN_ID, role = 'Fan') {
-  return jwt.sign({ sub, role }, JWT_SECRET, { expiresIn: '5m' });
-}
-
-function request(
-  path,
-  { method = 'POST', body, key = `key-${++keySeq}`, token = tokenFor() } = {},
-) {
+// Booking calls /init without any credential and the Front calls /authorize with only
+// the payment token (issue #40): no request carries a JWT.
+function request(path, { method = 'POST', body, key = `key-${++keySeq}` } = {}) {
   return fetch(`${baseUrl}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(key ? { 'Idempotency-Key': key } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -73,18 +64,19 @@ afterEach(() => {
   server.close();
 });
 
-test('creates an INITIALIZED payment token owned by the buyer (201)', async () => {
+test('creates an INITIALIZED payment token without a JWT, for an anonymous buyer (201)', async () => {
   const body = initBody();
 
   const res = await postInit(body);
 
   assert.equal(res.status, 201);
-  assert.match(res.body.token, /^pay_tok_[0-9a-f-]{36}$/);
+  assert.match(res.body.token, /^pay_tok_[A-Za-z0-9_-]{43}$/);
   assert.equal(res.body.expiresAt, EXPIRES_AT);
   const saved = await paymentRepository.findBySessionId(body.purchaseId);
   assert.equal(saved.status, 'INITIALIZED');
-  assert.equal(saved.userId, FAN_ID);
-  assert.equal(res.body.token, `pay_tok_${saved.id}`);
+  assert.equal(saved.userId, null);
+  assert.equal(res.body.token, saved.token);
+  assert.equal(res.body.paymentId, saved.id);
 });
 
 test('returns the same token (200) for the same purchaseId and seats in any order', async () => {
@@ -124,23 +116,9 @@ test('the token authorizes with PATCH /authorize, and a seat change releases tha
   const replaced = await postInit({ ...body, eventSeatIds: ['seat-3'] });
 
   assert.equal(replaced.status, 201);
-  const old = await paymentRepository.findById(init.token.slice('pay_tok_'.length));
+  const old = await paymentRepository.findByToken(init.token);
   assert.equal(old.status, 'VOID');
   assert.equal(old.transactions.at(-1).type, 'VOID');
-});
-
-test('rejects a request without a JWT (401) or from a role other than Fan (403)', async () => {
-  assert.equal((await postInit(initBody(), { token: null })).status, 401);
-  assert.equal((await postInit(initBody(), { token: tokenFor(FAN_ID, 'Organizer') })).status, 403);
-});
-
-test("rejects another buyer's purchase session (403)", async () => {
-  const body = initBody();
-  await postInit(body);
-
-  const res = await postInit(body, { token: tokenFor(OTHER_FAN_ID) });
-
-  assert.equal(res.status, 403);
 });
 
 test('requires an Idempotency-Key (400) and replays the response for a repeated key', async () => {
@@ -166,4 +144,25 @@ test('rejects invalid payloads with 400, including a missing amount or currency'
   for (const body of invalid) {
     assert.equal((await postInit(body)).status, 400, JSON.stringify(body));
   }
+});
+
+test('the whole purchase flow runs without a JWT: init → authorize → capture', async () => {
+  const { body: init } = await postInit(initBody());
+
+  const authorized = await request('/authorize', {
+    method: 'PATCH',
+    body: { token: init.token, cardDetails: GOOD_CARD },
+  });
+  assert.equal(authorized.status, 200);
+
+  // Booking captures with the paymentId /init returned next to the token.
+  const captured = await request(`/payments/${init.paymentId}/capture`);
+  assert.equal(captured.status, 200);
+  const body = await captured.json();
+  assert.equal(body.status, 'CAPTURED');
+  assert.equal(body.userId, null);
+
+  // The Fan endpoints still require the Fan JWT.
+  const read = await request(`/payments/${init.paymentId}`, { method: 'GET', key: null });
+  assert.equal(read.status, 401);
 });

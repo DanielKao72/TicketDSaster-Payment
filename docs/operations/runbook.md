@@ -194,3 +194,26 @@ The service pushes OTLP metrics every 15 s to `observability.alloy:4318` wheneve
 | **High 5xx error ratio**          | `sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service", http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service"}[5m])) > 0.02` for 5 min | Check Loki logs and Tempo error traces (`502` points to Stripe; `500` points to DB/internal).                                        |
 | **DB pool saturation**            | `db_pool_pending_acquires{job=~".*payment-service"} > 0` sustained                                                                                                                                                             | Check `db_pool_used` vs `DB_POOL_MAX` (10) and `pg` span durations for slow queries or locks.                                        |
 | **Rate limit hit on `/payments`** | `increase(payment_rate_limit_exceeded_total{job=~".*payment-service"}[5m]) > 0`                                                                                                                                                | Booking shares a single IP; any 429 means legitimate traffic is being dropped. Investigate traffic spike or adjust `RATE_LIMIT_MAX`. |
+
+## 11. Network exposure and CORS (purchase flow, issue #40)
+
+The purchase flow has no buyer JWT, so the deployment is part of its security:
+
+| Route | Who calls it | Exposure |
+|---|---|---|
+| `POST /init`, `POST /payments/{paymentId}/capture` | Booking | **Tailnet only.** They take no credential: anyone who reaches them can issue tokens or capture authorized payments |
+| `PATCH /authorize` | The Front, from the browser | Public. Authenticated by the random payment token; rate limited per client IP |
+| `POST /webhooks/payments` | Stripe | Public. Authenticated by `Stripe-Signature` |
+| `GET /health` | The orchestrator | As the platform needs |
+| `POST /payments`, `GET /payments*`, refund | Booking (Fan JWT) | Tailnet; they require the Fan JWT anyway |
+
+**Symptom:** the Front's `PATCH /authorize` fails in the browser with a CORS error
+while the same call works with curl.
+
+1. Check that the Front's exact origin (scheme, host and port, no trailing slash) is in
+   `CORS_ALLOWED_ORIGINS` (comma separated). An origin outside the list gets no CORS
+   headers, and an empty list turns CORS off.
+2. The preflight (`OPTIONS /authorize`) must answer 204 with
+   `Access-Control-Allow-Origin` set to that origin.
+3. If every buyer reaches the service through one proxy, they share one client IP and
+   one rate-limit budget (`RATE_LIMIT_MAX` per `RATE_LIMIT_WINDOW_MS`): raise it.

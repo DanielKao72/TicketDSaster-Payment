@@ -8,6 +8,7 @@ const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
 const { errorHandler } = require('./middlewares/ErrorHandler');
 const { traceResponse } = require('./middlewares/TraceResponse');
+const { cors } = require('./middlewares/Cors');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
 const { NoopPaymentMetrics } = require('../../adapters/metrics/NoopPaymentMetrics');
@@ -47,6 +48,8 @@ function buildApp({
   webhookAdapter,
   // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
   authorizeOptions = {},
+  // Front origins allowed to call PATCH /authorize from the browser (config.cors).
+  corsOptions = {},
   // pino instance for the request logs (src/index.js). Without it (tests) no request is logged.
   pinoLogger = null,
   // paymentMetrics defaults to Noop so tests that don't pass it still work.
@@ -114,8 +117,12 @@ function buildApp({
     },
     ...rateLimitOptions,
   });
+  // The Front calls PATCH /authorize from the browser (issue #40). CORS runs before
+  // the limiter so a 429 still reaches the page.
+  app.use('/authorize', cors(corsOptions));
   app.use('/payments', limiter);
   app.use('/init', limiter);
+  app.use('/authorize', limiter);
 
   // rawBody keeps the exact bytes the provider signed, for webhook signature checks.
   app.use(express.json({ limit: '100kb', verify: (req, res, buf) => (req.rawBody = buf) }));

@@ -5,12 +5,7 @@ const {
   PaymentNotFoundError,
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
-const { loadOwnedPayment } = require('./LoadOwnedPayment');
 
-// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`,
-// as POST /init issues it. A bare payment id is accepted too, for payments created
-// through POST /payments.
-const TOKEN_PREFIX = 'pay_tok_';
 const AUTHORIZABLE_STATUSES = new Set([
   PaymentStatus.INITIALIZED,
   PaymentStatus.PENDING,
@@ -21,16 +16,12 @@ const NOOP_METRICS = {
   paymentAmountRecorded() {},
   paymentDeclined() {},
 };
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function resolvePaymentToken(token) {
-  const raw = typeof token === 'string' ? token : '';
-  const paymentId = raw.startsWith(TOKEN_PREFIX) ? raw.slice(TOKEN_PREFIX.length) : raw;
-  if (!UUID_PATTERN.test(paymentId)) throw new PaymentNotFoundError();
-  return paymentId;
-}
 
 // Authorizes a payment with the buyer's card (PATCH /authorize, issue #38, ADR-004/006).
+//
+// The buyer is anonymous and the Front calls without a JWT, so the token POST /init
+// issued is the credential (issue #40): only a token that was issued resolves to a
+// payment. It is random, so knowing a payment id is not enough to authorize it.
 //
 // The token persists across declined attempts: a decline keeps the payment retryable
 // (FAILED) and counts the attempt; at the limit the token becomes VOID. Each attempt
@@ -60,9 +51,9 @@ class AuthorizePaymentUseCase {
     this.#paymentMetrics = paymentMetrics;
   }
 
-  async execute({ userId, token, cardDetails, idempotencyKey, now = new Date() }) {
-    const paymentId = resolvePaymentToken(token);
-    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+  async execute({ token, cardDetails, idempotencyKey, now = new Date() }) {
+    const payment = await this.#paymentRepository.findByToken(token);
+    if (!payment) throw new PaymentNotFoundError();
 
     // Already authorized (by this or an earlier call): answer 200 again.
     if (payment.status === PaymentStatus.AUTHORIZED) {
@@ -151,4 +142,4 @@ class AuthorizePaymentUseCase {
   }
 }
 
-module.exports = { AuthorizePaymentUseCase, resolvePaymentToken };
+module.exports = { AuthorizePaymentUseCase };
