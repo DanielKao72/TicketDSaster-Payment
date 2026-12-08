@@ -32,6 +32,12 @@ const initPaymentBody = z
   })
   .strict();
 
+const captureByTokenBody = z
+  .object({
+    token: z.string().min(1).max(255),
+  })
+  .strict();
+
 // PATCH /authorize body (issue #38, booking-payment-expectations.yml): the payment
 // token and the buyer's card. The card fields are Payment's to define (#63); only
 // the shape is validated here — the raw number/expiry/cvv are serialized into a
@@ -60,8 +66,9 @@ const authorizePaymentBody = z
  *       description: >
  *         JWT issued by the Auth Service, forwarded by the Booking Service. Only the Fan
  *         endpoints use it (POST /payments, GET /payments, refund). The purchase flow has no
- *         buyer account (issue #40): POST /init and capture are internal (reachable only
- *         inside the tailnet) and PATCH /authorize is authenticated by the payment token.
+ *         buyer account (issue #40): POST /init, PATCH /capture and POST
+ *         /payments/{paymentId}/capture are internal (reachable only inside the tailnet)
+ *         and PATCH /authorize is authenticated by the payment token.
  *   parameters:
  *     IdempotencyKey:
  *       name: Idempotency-Key
@@ -517,6 +524,73 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
     validate({ body: initPaymentBody }),
     once,
     asyncHandler(paymentController.init),
+  );
+
+  /**
+   * @openapi
+   * /capture:
+   *   patch:
+   *     summary: Capture an authorized payment by token, idempotently
+   *     description: >
+   *       Called by Booking in step C4 once the seats are confirmed. Captures an AUTHORIZED
+   *       payment by the token that POST /init issued. If the payment is already CAPTURED
+   *       (from an earlier call), returns 200 `{ status: "CAPTURED" }` without charging again.
+   *       Internal: it takes no credential and must be reachable only inside the tailnet,
+   *       never from the Front (issue #40).
+   *     tags: [Payments]
+   *     security: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             additionalProperties: false
+   *             required: [token]
+   *             properties:
+   *               token: { type: string }
+   *     responses:
+   *       200:
+   *         description: Payment captured (now or by an earlier call)
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 status: { type: string, example: CAPTURED }
+   *       202:
+   *         description: Capture pending at the provider; result arrives via webhook
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 status: { type: string, example: PENDING }
+   *       400: { $ref: '#/components/responses/Error' }
+   *       404:
+   *         description: No payment has this token
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       409:
+   *         description: Payment is not AUTHORIZED (e.g. INITIALIZED, PENDING, FAILED, VOID)
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       422:
+   *         description: Provider declined the capture
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 status: { type: string, example: FAILED }
+   *       502: { $ref: '#/components/responses/Error' }
+   */
+  router.patch(
+    '/capture',
+    validate({ body: captureByTokenBody }),
+    asyncHandler(paymentController.captureByToken),
   );
 
   return router;

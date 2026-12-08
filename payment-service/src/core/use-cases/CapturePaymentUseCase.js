@@ -29,7 +29,25 @@ class CapturePaymentUseCase {
   async execute({ paymentId, idempotencyKey }) {
     const payment = await this.#paymentRepository.findById(paymentId);
     if (!payment) throw new PaymentNotFoundError();
+    return this.#capture(payment, idempotencyKey);
+  }
 
+  // Captures by payment token (PATCH /capture, issue #39). Booking holds the token
+  // from /init. Idempotent: if the payment is already CAPTURED, returns
+  // { payment, alreadyCaptured: true } without calling the provider again.
+  async executeByToken({ token, idempotencyKey }) {
+    const payment = await this.#paymentRepository.findByToken(token);
+    if (!payment) throw new PaymentNotFoundError();
+
+    if (payment.status === PaymentStatus.CAPTURED) {
+      return { payment, alreadyCaptured: true };
+    }
+
+    const saved = await this.#capture(payment, idempotencyKey ?? `capture:${payment.id}`);
+    return { payment: saved, alreadyCaptured: false };
+  }
+
+  async #capture(payment, idempotencyKey) {
     // PENDING → CAPTURED is a valid transition for one-step providers, but there is
     // no authorization to capture yet.
     if (payment.status !== PaymentStatus.AUTHORIZED) {

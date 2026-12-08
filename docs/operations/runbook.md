@@ -199,13 +199,13 @@ The service pushes OTLP metrics every 15 s to `observability.alloy:4318` wheneve
 
 The purchase flow has no buyer JWT, so the deployment is part of its security:
 
-| Route | Who calls it | Exposure |
-|---|---|---|
-| `POST /init`, `POST /payments/{paymentId}/capture` | Booking | **Tailnet only.** They take no credential: anyone who reaches them can issue tokens or capture authorized payments |
-| `PATCH /authorize` | The Front, from the browser | Public. Authenticated by the random payment token; rate limited per client IP |
-| `POST /webhooks/payments` | Stripe | Public. Authenticated by `Stripe-Signature` |
-| `GET /health` | The orchestrator | As the platform needs |
-| `POST /payments`, `GET /payments*`, refund | Booking (Fan JWT) | Tailnet; they require the Fan JWT anyway |
+| Route                                                                | Who calls it                | Exposure                                                                                                           |
+| -------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `POST /init`, `PATCH /capture`, `POST /payments/{paymentId}/capture` | Booking                     | **Tailnet only.** They take no credential: anyone who reaches them can issue tokens or capture authorized payments |
+| `PATCH /authorize`                                                   | The Front, from the browser | Public. Authenticated by the random payment token; rate limited per client IP                                      |
+| `POST /webhooks/payments`                                            | Stripe                      | Public. Authenticated by `Stripe-Signature`                                                                        |
+| `GET /health`                                                        | The orchestrator            | As the platform needs                                                                                              |
+| `POST /payments`, `GET /payments*`, refund                           | Booking (Fan JWT)           | Tailnet; they require the Fan JWT anyway                                                                           |
 
 **Symptom:** the Front's `PATCH /authorize` fails in the browser with a CORS error
 while the same call works with curl.

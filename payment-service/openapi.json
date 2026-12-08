@@ -595,6 +595,111 @@
         }
       }
     },
+    "/capture": {
+      "patch": {
+        "summary": "Capture an authorized payment by token, idempotently",
+        "description": "Called by Booking in step C4 once the seats are confirmed. Captures an AUTHORIZED payment by the token that POST /init issued. If the payment is already CAPTURED (from an earlier call), returns 200 `{ status: \"CAPTURED\" }` without charging again. Internal: it takes no credential and must be reachable only inside the tailnet, never from the Front (issue #40).\n",
+        "tags": [
+          "Payments"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Payment captured (now or by an earlier call)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "CAPTURED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Capture pending at the provider; result arrives via webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "PENDING"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "description": "No payment has this token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Payment is not AUTHORIZED (e.g. INITIALIZED, PENDING, FAILED, VOID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider declined the capture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "FAILED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Service health check",
@@ -636,7 +741,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "JWT issued by the Auth Service, forwarded by the Booking Service. Only the Fan endpoints use it (POST /payments, GET /payments, refund). The purchase flow has no buyer account (issue #40): POST /init and capture are internal (reachable only inside the tailnet) and PATCH /authorize is authenticated by the payment token.\n"
+        "description": "JWT issued by the Auth Service, forwarded by the Booking Service. Only the Fan endpoints use it (POST /payments, GET /payments, refund). The purchase flow has no buyer account (issue #40): POST /init, PATCH /capture and POST /payments/{paymentId}/capture are internal (reachable only inside the tailnet) and PATCH /authorize is authenticated by the payment token.\n"
       }
     },
     "parameters": {
