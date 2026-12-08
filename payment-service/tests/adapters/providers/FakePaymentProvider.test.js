@@ -42,6 +42,27 @@ test('the decline token returns FAILED with a reason', async () => {
   assert.strictEqual(result.declineReason, 'card_declined');
 });
 
+test('card details serialize to a token: the decline test card declines', async () => {
+  const provider = new FakePaymentProvider();
+
+  const declined = await provider.authorize({
+    ...AUTHORIZE_REQUEST,
+    paymentMethodToken: undefined,
+    cardDetails: { number: '4000000000000002', expiry: '12/30', cvv: '123' },
+    idempotencyKey: 'card-decline',
+  });
+  const authorized = await provider.authorize({
+    ...AUTHORIZE_REQUEST,
+    paymentMethodToken: undefined,
+    cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    idempotencyKey: 'card-ok',
+  });
+
+  assert.strictEqual(declined.status, 'FAILED');
+  assert.strictEqual(declined.declineReason, 'card_declined');
+  assert.strictEqual(authorized.status, 'AUTHORIZED');
+});
+
 test('the same idempotency key does not charge twice', async () => {
   const provider = new FakePaymentProvider();
 

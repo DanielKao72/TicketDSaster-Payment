@@ -20,6 +20,23 @@ const createPaymentBody = z
 
 const sessionQuery = z.object({ sessionId: z.string().uuid() });
 
+// PATCH /authorize body (issue #38, booking-payment-expectations.yml): the payment
+// token and the buyer's card. The card fields are Payment's to define (#63); only
+// the shape is validated here — the raw number/expiry/cvv are serialized into a
+// provider token by the provider adapter and are never stored or logged.
+const authorizePaymentBody = z
+  .object({
+    token: z.string().min(1).max(255),
+    cardDetails: z
+      .object({
+        number: z.string().regex(/^\d{13,19}$/, 'must be the card number digits'),
+        expiry: z.string().regex(/^\d{2}\/\d{2}$/, 'must be MM/YY'),
+        cvv: z.string().regex(/^\d{3,4}$/, 'must be the 3-4 digit CVV'),
+      })
+      .strict(),
+  })
+  .strict();
+
 /**
  * @openapi
  * components:
@@ -61,7 +78,7 @@ const sessionQuery = z.object({ sessionId: z.string().uuid() });
  *         currency: { type: string, example: MXN }
  *         status:
  *           type: string
- *           enum: [PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED]
+ *           enum: [PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, VOID]
  *         declineReason:
  *           type: string
  *           description: Only when the provider declined the last operation
@@ -76,24 +93,94 @@ const sessionQuery = z.object({ sessionId: z.string().uuid() });
  *           properties:
  *             code: { type: string, example: INVALID_PAYMENT_TRANSITION }
  *             message: { type: string }
+ *             traceId:
+ *               type: string
+ *               description: >
+ *                 W3C trace id of the request, the same id the response carries
+ *                 in the `traceresponse` / `X-Trace-Id` headers. Quote it in bug
+ *                 reports so the trace can be found in Tempo. Only present when
+ *                 tracing is enabled.
+ *               example: 4bf92f3577b34da6a3ce929d0e0e4736
+ *     AuthorizeRequest:
+ *       type: object
+ *       required: [token, cardDetails]
+ *       properties:
+ *         token:
+ *           type: string
+ *           description: The payment token (`pay_tok_<paymentId>`); a bare payment id is accepted too
+ *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
+ *         cardDetails:
+ *           type: object
+ *           description: >
+ *             The buyer's card. It is serialized into a provider token by the provider
+ *             adapter and is never stored or logged.
+ *           required: [number, expiry, cvv]
+ *           properties:
+ *             number: { type: string, example: '4111111111111111' }
+ *             expiry: { type: string, example: '12/30' }
+ *             cvv: { type: string, example: '123' }
+ *     AuthorizeResponse:
+ *       type: object
+ *       required: [token, status]
+ *       properties:
+ *         token:
+ *           type: string
+ *           description: The token as sent
+ *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
+ *         status:
+ *           type: string
+ *           enum: [AUTHORIZED, DECLINED, VOID, PENDING, CAPTURED]
+ *           description: >
+ *             AUTHORIZED: authorized now or by an earlier call. DECLINED: the card was
+ *             declined, the token is kept and can be authorized again. VOID: the attempt
+ *             limit was reached, the token can no longer be authorized or captured.
+ *             PENDING/CAPTURED are the provider's asynchronous/one-step answers.
+ *         nextAction:
+ *           type: object
+ *           description: Only with a 202, while the customer still has to act (e.g. 3-D Secure)
+ *   headers:
+ *     Traceresponse:
+ *       description: >
+ *         W3C Trace Context Level 2 (`00-<trace-id>-<span-id>-<flags>`), the
+ *         trace this response belongs to.
+ *       schema:
+ *         type: string
+ *         example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+ *     XTraceId:
+ *       description: Trace id of the request, for bug reports.
+ *       schema:
+ *         type: string
+ *         example: 4bf92f3577b34da6a3ce929d0e0e4736
  *   responses:
  *     Payment:
  *       description: The payment
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Declined:
  *       description: The provider declined the operation (see `declineReason`)
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Pending:
  *       description: Accepted; the provider will report the result later
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Payment' }
  *     Error:
  *       description: Error
+ *       headers:
+ *         traceresponse: { $ref: '#/components/headers/Traceresponse' }
+ *         X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
  *       content:
  *         application/json:
  *           schema: { $ref: '#/components/schemas/Error' }
@@ -164,6 +251,67 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
     validate({ body: createPaymentBody }),
     once,
     asyncHandler(paymentController.create),
+  );
+
+  /**
+   * @openapi
+   * /authorize:
+   *   patch:
+   *     summary: Authorize a payment with the buyer's card, counting attempts per token
+   *     description: >
+   *       Called by the Front with the payment token and the buyer's card (ADR-004, ADR-006).
+   *       A declined card keeps the token, so the buyer can try another card: each attempt
+   *       uses a new Idempotency-Key and counts toward the limit (AUTHORIZE_MAX_ATTEMPTS,
+   *       default 3, within AUTHORIZE_WINDOW_MS, default 10 minutes). At the limit the
+   *       token becomes VOID. A network retry with the same key replays the original
+   *       response and never counts again. Mock provider test cards: `4000000000000002`
+   *       is declined, any other card authorizes.
+   *     tags: [Payments]
+   *     security: [{ bearerAuth: [] }]
+   *     parameters:
+   *       - $ref: '#/components/parameters/IdempotencyKey'
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema: { $ref: '#/components/schemas/AuthorizeRequest' }
+   *     responses:
+   *       200:
+   *         description: Payment authorized, now or by an earlier call
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
+   *       202:
+   *         description: Accepted; the provider will report the result later (e.g. 3-D Secure)
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
+   *       400:
+   *         description: Card declined (status DECLINED), or invalid body
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
+   *       401: { $ref: '#/components/responses/Error' }
+   *       403: { $ref: '#/components/responses/Error' }
+   *       404: { $ref: '#/components/responses/Error' }
+   *       409:
+   *         description: The payment cannot be authorized (e.g. already captured or refunded), or Idempotency-Key conflict
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       429:
+   *         description: Attempt limit reached; the token is VOID
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
+   *       502: { $ref: '#/components/responses/Error' }
+   */
+  router.patch(
+    '/authorize',
+    ...fanOnly,
+    validate({ body: authorizePaymentBody }),
+    once,
+    asyncHandler(paymentController.authorize),
   );
   router.get(
     '/payments',

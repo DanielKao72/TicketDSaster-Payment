@@ -8,9 +8,15 @@ function stripeError(type, extra = {}) {
 }
 
 // Fake Stripe SDK client: records every call, so no network is needed.
-function buildProvider({ create, capture, refund, constructEvent } = {}) {
-  const calls = { create: [], capture: [], refund: [] };
+function buildProvider({ create, capture, refund, constructEvent, createPaymentMethod } = {}) {
+  const calls = { create: [], capture: [], refund: [], createPaymentMethod: [] };
   const client = {
+    paymentMethods: {
+      create: async (params) => {
+        calls.createPaymentMethod.push(params);
+        return createPaymentMethod ? createPaymentMethod() : { id: 'pm_card_visa' };
+      },
+    },
     paymentIntents: {
       create: async (params, options) => {
         calls.create.push({ params, options });
@@ -69,6 +75,40 @@ describe('StripePaymentProvider.authorize', () => {
       providerReference: 'pi_declined',
       declineReason: 'insufficient_funds',
     });
+  });
+
+  test('card details become a PaymentMethod; only its id reaches the intent', async () => {
+    const { provider, calls } = buildProvider();
+    const result = await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.deepEqual(result, { status: 'AUTHORIZED', providerReference: 'pi_1' });
+    assert.deepEqual(calls.createPaymentMethod, [
+      {
+        type: 'card',
+        card: { number: '4242424242424242', exp_month: 12, exp_year: 2030, cvc: '123' },
+      },
+    ]);
+    assert.equal(calls.create[0].params.payment_method, 'pm_card_visa');
+  });
+
+  test('a card error while creating the PaymentMethod is a FAILED result', async () => {
+    const { provider } = buildProvider({
+      createPaymentMethod: () => {
+        throw stripeError('StripeCardError', { code: 'card_declined' });
+      },
+    });
+    const result = await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4000000000000002', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.strictEqual(result.status, 'FAILED');
+    assert.strictEqual(result.declineReason, 'card_declined');
   });
 
   test('a Stripe outage becomes ProviderUnavailableError', async () => {

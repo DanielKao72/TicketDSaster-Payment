@@ -17,4 +17,7 @@ ENV APP_ENV=production
 ENV PORT=3000
 EXPOSE 3000
 HEALTHCHECK CMD wget --spider -q http://localhost:3000/health || exit 1
-CMD ["node", "src/index.js"]
+# --require loads the OpenTelemetry bootstrap before express, pg and undici,
+# so the instrumentations patch them (issue #29). It is a no-op without
+# OTEL_EXPORTER_OTLP_ENDPOINT (local dev, tests).
+CMD ["node", "--require", "./src/infrastructure/observability/Telemetry.js", "src/index.js"]

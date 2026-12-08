@@ -5,6 +5,7 @@ const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
 const { errorHandler } = require('./middlewares/ErrorHandler');
+const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
 const { NoopBookingNotifier } = require('../../adapters/notifiers/NoopBookingNotifier');
@@ -14,6 +15,7 @@ const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUs
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
 const pinoHttp = require('pino-http');
 const { NoopLogger } = require('../../adapters/logging/NoopLogger');
+const { AuthorizePaymentUseCase } = require('../../core/use-cases/AuthorizePaymentUseCase');
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
@@ -28,6 +30,8 @@ function buildApp({
   rateLimitOptions = {},
   processedEventStore,
   webhookAdapter,
+  // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
+  authorizeOptions = {},
   // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
   bookingNotifier = new NoopBookingNotifier(),
   logger = new NoopLogger(),
@@ -36,6 +40,10 @@ function buildApp({
   const app = express();
 
   app.use(helmet());
+
+  // Every response carries the trace id (traceresponse / X-Trace-Id). It runs
+  // first so error responses get the headers too.
+  app.use(traceResponse);
 
   if (pinoLogger) {
     app.use(
@@ -93,6 +101,11 @@ function buildApp({
       getPayment: new GetPaymentUseCase(ports),
       capturePayment: new CapturePaymentUseCase(ports),
       refundPayment: new RefundPaymentUseCase(ports),
+      authorizePayment: new AuthorizePaymentUseCase({
+        ...ports,
+        maxAttempts: authorizeOptions.maxAttempts,
+        windowMs: authorizeOptions.windowMs,
+      }),
     });
     // Pass jwtConfig down to the routes
     app.use(buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }));

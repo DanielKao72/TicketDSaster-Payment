@@ -37,6 +37,9 @@ function buildWebhookRoutes({ webhookController, webhookAdapter }) {
    *     responses:
    *       200:
    *         description: Event acknowledged (applied, duplicate or ignored)
+   *         headers:
+   *           traceresponse: { $ref: '#/components/headers/Traceresponse' }
+   *           X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
    *         content:
    *           application/json:
    *             schema:
@@ -46,6 +49,9 @@ function buildWebhookRoutes({ webhookController, webhookAdapter }) {
    *                 outcome: { type: string, enum: [applied, duplicate, ignored] }
    *       400:
    *         description: Invalid signature or malformed payload
+   *         headers:
+   *           traceresponse: { $ref: '#/components/headers/Traceresponse' }
+   *           X-Trace-Id: { $ref: '#/components/headers/XTraceId' }
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }
