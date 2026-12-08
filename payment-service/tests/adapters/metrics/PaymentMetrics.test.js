@@ -287,7 +287,7 @@ function initRequest(overrides = {}) {
   return {
     userId: BUYER_ID,
     purchaseId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009',
-    expiresAt: '2026-12-07T20:00:00.000Z',
+    expiresAt: '2030-01-01T00:00:00.000Z',
     eventSeatIds: ['seat-1'],
     amount: 150000,
     currency: 'MXN',

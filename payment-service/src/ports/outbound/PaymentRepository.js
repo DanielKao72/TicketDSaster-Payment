@@ -44,6 +44,13 @@ class PaymentRepository {
     throw new NotImplementedError('PaymentRepository.findByProviderReference');
   }
 
+  // Resolves to up to `limit` Payments whose purchase session ended before `before`
+  // (expiresAt <= before) and that are still open: INITIALIZED, PENDING, FAILED or
+  // AUTHORIZED. Oldest deadline first. The expiry sweep voids them (C6).
+  async findExpired({ before, limit }) {
+    throw new NotImplementedError('PaymentRepository.findExpired');
+  }
+
   // Resolves to { count, oldestCreatedAt } of the payments still PENDING (waiting for
   // a provider result, e.g. 3DS), with oldestCreatedAt null when there are none. It
   // backs the payment_pending_* gauges (issue #31).

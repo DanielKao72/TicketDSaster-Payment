@@ -1,11 +1,10 @@
 const { PaymentStatus, canTransition } = require('../domain/PaymentStatus');
 
-// FAILED, REFUNDED and VOID are terminal: a late webhook must never move a payment out of them.
-const TERMINAL_STATUSES = new Set([
-  PaymentStatus.FAILED,
-  PaymentStatus.REFUNDED,
-  PaymentStatus.VOID,
-]);
+// REFUNDED and VOID are terminal: a late webhook must never move a payment out of them.
+// FAILED is not: a declined token can be retried through PATCH /authorize, and when
+// that retry is asynchronous (3-D Secure) its result arrives here as FAILED → AUTHORIZED.
+// Which transitions out of FAILED are valid is decided by canTransition below.
+const TERMINAL_STATUSES = new Set([PaymentStatus.REFUNDED, PaymentStatus.VOID]);
 
 /**
  * Applies a provider webhook to the Payment it refers to.

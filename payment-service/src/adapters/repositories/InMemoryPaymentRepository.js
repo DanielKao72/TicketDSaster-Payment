@@ -5,6 +5,13 @@ const { PaymentAlreadyExistsError } = require('../../core/domain/DomainErrors');
 const { PaymentRepository } = require('../../ports/outbound/PaymentRepository');
 
 const INACTIVE_STATUSES = new Set([PaymentStatus.FAILED, PaymentStatus.VOID]);
+// Statuses the expiry sweep can still void.
+const OPEN_STATUSES = new Set([
+  PaymentStatus.INITIALIZED,
+  PaymentStatus.PENDING,
+  PaymentStatus.FAILED,
+  PaymentStatus.AUTHORIZED,
+]);
 
 // In-memory Payment Store for tests and for running the service without Postgres
 // (PAYMENT_STORE=memory). Data is lost on restart.
@@ -74,6 +81,19 @@ class InMemoryPaymentRepository extends PaymentRepository {
       s.transactions.some((transaction) => transaction.providerReference === providerReference),
     );
     return snapshot ? Payment.fromPersistence(snapshot) : null;
+  }
+
+  async findExpired({ before, limit }) {
+    return [...this.#snapshots.values()]
+      .filter(
+        (s) =>
+          OPEN_STATUSES.has(s.status) &&
+          s.expiresAt !== null &&
+          Date.parse(s.expiresAt) <= before.getTime(),
+      )
+      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))
+      .slice(0, limit)
+      .map((s) => Payment.fromPersistence(s));
   }
 
   async pendingSummary() {

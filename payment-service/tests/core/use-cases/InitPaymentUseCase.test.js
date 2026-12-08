@@ -7,13 +7,14 @@ const { CapturePaymentUseCase } = require('../../../src/core/use-cases/CapturePa
 const {
   InvalidPaymentTransitionError,
   ProviderUnavailableError,
+  SessionExpiredError,
 } = require('../../../src/core/domain/DomainErrors');
 
 const PURCHASE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 const INIT_REQUEST = {
   purchaseId: PURCHASE_ID,
-  expiresAt: '2026-12-07T20:00:00.000Z',
+  expiresAt: '2030-01-01T00:00:00.000Z',
   eventSeatIds: ['seat-1', 'seat-2'],
   amount: 150000,
   currency: 'MXN',
@@ -183,4 +184,28 @@ test('a captured payment cannot be replaced (409)', async () => {
     InvalidPaymentTransitionError,
   );
   assert.strictEqual(deps.paymentProvider.calls.voidAuthorization, 0);
+});
+
+test('a deadline that has already passed issues nothing (SESSION_EXPIRED)', async () => {
+  const { initPayment, paymentRepository } = setupInit();
+
+  await assert.rejects(
+    () => initPayment.execute({ ...INIT_REQUEST, expiresAt: '2020-01-01T00:00:00.000Z' }),
+    SessionExpiredError,
+  );
+  assert.strictEqual(await paymentRepository.findBySessionId(PURCHASE_ID), null);
+});
+
+test('an expired token is not returned again: it is voided and a new one is issued', async () => {
+  const deps = setup();
+  const before = new InitPaymentUseCase({ ...deps, clock: () => new Date('2029-12-31T23:00:00Z') });
+  const first = await before.execute(INIT_REQUEST);
+
+  // Booking would not extend the deadline (C1); this only shows the old token is never reused.
+  const after = new InitPaymentUseCase({ ...deps, clock: () => new Date('2030-01-01T00:00:00Z') });
+  const second = await after.execute({ ...INIT_REQUEST, expiresAt: '2030-01-01T00:10:00.000Z' });
+
+  assert.strictEqual(second.created, true);
+  assert.notStrictEqual(second.payment.token, first.payment.token);
+  assert.strictEqual((await deps.paymentRepository.findById(first.payment.id)).status, 'VOID');
 });

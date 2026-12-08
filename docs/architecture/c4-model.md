@@ -80,8 +80,15 @@ The Payment Service does **not** issue JWTs. On the Fan endpoints (`POST /paymen
 
 The purchase flow has no buyer account (C1: the buyer only gives a name and an email), so no JWT exists for it (issue #40):
 
-- **Booking → `POST /init`, `POST /payments/{paymentId}/capture`:** no credential. These routes are trusted by the network: they must be reachable only inside the tailnet, never from the Front or the internet. A payment issued by `/init` has no user (`user_id` is `NULL`).
+- **Booking → `POST /init`, `PATCH /capture`, `POST /payments/{paymentId}/capture`:** no credential. These routes are trusted by the network: they must be reachable only inside the tailnet, never from the Front or the internet. A payment issued by `/init` has no user (`user_id` is `NULL`).
 - **Front → `PATCH /authorize`:** the payment token `/init` issued is the credential. It is 256 random bits, never derived from the payment id (which appears in logs and responses), and only an issued token resolves to a payment. The browser origin must be in `CORS_ALLOWED_ORIGINS`, and the route is rate limited per client IP.
+
+## Session expiry (C6)
+
+The token never outlives the purchase session (C1). `POST /init` stores the deadline Booking sets (`expiresAt`), and Payment enforces it on its own clock, without any callback to or from Booking:
+
+- After the deadline, `PATCH /authorize` and `PATCH /capture` answer `409 SESSION_EXPIRED` and never call the provider. A token nobody authorized becomes VOID right away. `POST /init` rejects a deadline that has already passed and never returns an expired token again.
+- An expiry sweep (`ExpirePaymentsUseCase`, every `EXPIRY_SWEEP_INTERVAL_MS`) voids the payments whose session ended more than `EXPIRY_SWEEP_GRACE_MS` ago and are still open, releasing AUTHORIZED holds at the provider. The grace lets an authorization that started just before the deadline finish first.
 
 ## Design notes
 

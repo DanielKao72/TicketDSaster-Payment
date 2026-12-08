@@ -9,9 +9,10 @@ const {
   InMemoryIdempotencyStore,
 } = require('../../../../src/adapters/repositories/InMemoryIdempotencyStore');
 const { FakePaymentProvider } = require('../../../../src/adapters/providers/FakePaymentProvider');
+const { Payment } = require('../../../../src/core/domain/Payment');
 
 const JWT_SECRET = 'test-secret';
-const EXPIRES_AT = '2026-12-07T20:00:00.000Z';
+const EXPIRES_AT = '2030-01-01T00:00:00.000Z';
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 
 let paymentRepository;
@@ -121,16 +122,55 @@ test('the token authorizes with PATCH /authorize, and a seat change releases tha
   assert.equal(old.transactions.at(-1).type, 'VOID');
 });
 
-test('requires an Idempotency-Key (400) and replays the response for a repeated key', async () => {
-  assert.equal((await postInit(initBody(), { key: null })).status, 400);
-
+test('takes no Idempotency-Key: the purchaseId and seats make it idempotent', async () => {
   const body = initBody();
-  const first = await postInit(body, { key: 'init-once' });
-  const replay = await postInit(body, { key: 'init-once' });
+  const first = await postInit(body, { key: null });
+  const again = await postInit(body, { key: null });
 
   assert.equal(first.status, 201);
-  assert.equal(replay.status, 201);
-  assert.deepEqual(replay.body, first.body);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.token, first.body.token);
+});
+
+test('after the token is VOID, the same request issues a new token instead of replaying', async () => {
+  const body = initBody();
+  const first = await postInit(body, { key: 'init-same-key' });
+  const payment = await paymentRepository.findByToken(first.body.token);
+  payment.void();
+  await paymentRepository.save(payment);
+
+  // Booking may send the same Idempotency-Key it used before: it is ignored.
+  const second = await postInit(body, { key: 'init-same-key' });
+
+  assert.equal(second.status, 201);
+  assert.notEqual(second.body.token, first.body.token);
+});
+
+test('rejects a deadline that has already passed (409 SESSION_EXPIRED)', async () => {
+  const res = await postInit(initBody({ expiresAt: '2020-01-01T00:00:00.000Z' }));
+
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'SESSION_EXPIRED');
+});
+
+test('an expired token can be neither authorized nor captured (409 SESSION_EXPIRED)', async () => {
+  const { body: init } = await postInit(initBody());
+  const authorized = await request('/authorize', {
+    method: 'PATCH',
+    body: { token: init.token, cardDetails: GOOD_CARD },
+  });
+  assert.equal(authorized.status, 200);
+
+  // The session ends: move the stored deadline into the past.
+  const payment = await paymentRepository.findByToken(init.token);
+  await paymentRepository.save(
+    Payment.fromPersistence({ ...payment.toSnapshot(), expiresAt: '2020-01-01T00:00:00.000Z' }),
+  );
+
+  const captured = await request('/capture', { method: 'PATCH', body: { token: init.token } });
+  assert.equal(captured.status, 409);
+  assert.equal((await captured.json()).error.code, 'SESSION_EXPIRED');
+  assert.equal((await paymentRepository.findByToken(init.token)).status, 'AUTHORIZED');
 });
 
 test('rejects invalid payloads with 400, including a missing amount or currency', async () => {

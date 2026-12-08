@@ -4,6 +4,7 @@ const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
   ProviderUnavailableError,
+  SessionExpiredError,
 } = require('../domain/DomainErrors');
 
 const NOOP_METRICS = {
@@ -19,11 +20,18 @@ class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
   #paymentMetrics;
+  #clock;
 
-  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
+  constructor({
+    paymentRepository,
+    paymentProvider,
+    paymentMetrics = NOOP_METRICS,
+    clock = () => new Date(),
+  }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
     this.#paymentMetrics = paymentMetrics;
+    this.#clock = clock;
   }
 
   async execute({ paymentId, idempotencyKey }) {
@@ -53,6 +61,9 @@ class CapturePaymentUseCase {
     if (payment.status !== PaymentStatus.AUTHORIZED) {
       throw new InvalidPaymentTransitionError(payment.status, PaymentStatus.CAPTURED);
     }
+    // A buyer who walks away is never charged (C6): after the session's deadline an
+    // AUTHORIZED payment is not captured. The expiry sweep releases its hold.
+    if (payment.isExpired(this.#clock())) throw new SessionExpiredError();
 
     const result = await this.#paymentProvider.capture({
       paymentId: payment.id,

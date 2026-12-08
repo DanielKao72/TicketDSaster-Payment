@@ -39,6 +39,14 @@ class PaymentAccessDeniedError extends DomainError {
   }
 }
 
+// The purchase session's deadline (expiresAt from POST /init) has passed: the token
+// can no longer be issued, authorized or captured (C1, C6).
+class SessionExpiredError extends DomainError {
+  constructor() {
+    super('The purchase session of this payment has expired', 'SESSION_EXPIRED');
+  }
+}
+
 // Thrown by provider adapters on timeouts, network errors or provider 5xx.
 class ProviderUnavailableError extends DomainError {
   constructor(message = 'The payment provider is unavailable') {
@@ -53,5 +61,6 @@ module.exports = {
   PaymentNotFoundError,
   PaymentAlreadyExistsError,
   PaymentAccessDeniedError,
+  SessionExpiredError,
   ProviderUnavailableError,
 };

@@ -148,6 +148,14 @@ const config = {
     maxAttempts: readInteger('AUTHORIZE_MAX_ATTEMPTS', 3, { min: 1 }),
     windowMs: readInteger('AUTHORIZE_WINDOW_MS', 10 * 60 * 1000, { min: 1 }),
   },
+  // Expiry sweep (C6): every intervalMs the service voids the payments whose purchase
+  // session ended more than graceMs ago, releasing AUTHORIZED holds at the provider,
+  // at most batchSize per run. EXPIRY_SWEEP_INTERVAL_MS=0 turns it off.
+  expirySweep: {
+    intervalMs: readInteger('EXPIRY_SWEEP_INTERVAL_MS', 60 * 1000),
+    graceMs: readInteger('EXPIRY_SWEEP_GRACE_MS', 2 * 60 * 1000),
+    batchSize: readInteger('EXPIRY_SWEEP_BATCH_SIZE', 100, { min: 1 }),
+  },
   // Origins of the Front allowed to call PATCH /authorize from the browser (issue
   // #40), comma separated (e.g. https://tickets.example.com). Empty: no CORS headers.
   cors: {

@@ -7,6 +7,7 @@ const { Payment } = require('../../../src/core/domain/Payment');
 const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
+  SessionExpiredError,
 } = require('../../../src/core/domain/DomainErrors');
 
 function setupCapture(overrides) {
@@ -137,4 +138,34 @@ test('executeByToken rejects an unknown token and a bare or id-derived token', a
   for (const token of ['pay_tok_unknown', payment.id, `pay_tok_${payment.id}`]) {
     await assert.rejects(deps.capturePayment.executeByToken({ token }), PaymentNotFoundError);
   }
+});
+
+test('an AUTHORIZED payment is never captured after its session expired (C6)', async () => {
+  const deps = setupCapture();
+  const payment = await authorizedSessionPayment(deps);
+  const afterDeadline = new CapturePaymentUseCase({
+    ...deps,
+    clock: () => new Date('2030-01-01T00:00:00Z'),
+  });
+
+  await assert.rejects(afterDeadline.executeByToken({ token: payment.token }), SessionExpiredError);
+  await assert.rejects(capture(afterDeadline, payment), SessionExpiredError);
+
+  assert.strictEqual(deps.paymentProvider.calls.capture, 0);
+  assert.strictEqual((await deps.paymentRepository.findById(payment.id)).status, 'AUTHORIZED');
+});
+
+test('a token captured before the deadline still answers CAPTURED after it (retry)', async () => {
+  const deps = setupCapture();
+  const payment = await authorizedSessionPayment(deps);
+  await deps.capturePayment.executeByToken({ token: payment.token });
+  const afterDeadline = new CapturePaymentUseCase({
+    ...deps,
+    clock: () => new Date('2030-01-01T00:00:00Z'),
+  });
+
+  const retry = await afterDeadline.executeByToken({ token: payment.token });
+
+  assert.strictEqual(retry.alreadyCaptured, true);
+  assert.strictEqual(retry.payment.status, 'CAPTURED');
 });

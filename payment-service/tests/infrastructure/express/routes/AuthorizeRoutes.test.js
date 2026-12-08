@@ -41,7 +41,7 @@ async function initToken(purchaseId = PURCHASE_ID) {
     method: 'POST',
     body: {
       purchaseId,
-      expiresAt: '2026-12-07T20:00:00.000Z',
+      expiresAt: '2030-01-01T00:00:00.000Z',
       eventSeatIds: ['seat-1'],
       amount: 150000,
       currency: 'MXN',
