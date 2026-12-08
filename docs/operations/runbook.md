@@ -168,3 +168,35 @@ Find all logs related to a specific payment:
 ```
 
 Correlate a log line with its distributed trace in Tempo using the `trace_id` field attached to each JSON log entry.
+
+## 9. Business Metrics & Alerts (Prometheus / Grafana)
+
+All custom domain and integration metrics are prefixed with `payment_` and use bounded enum labels only (never payment IDs, user IDs, amounts, or card data).
+
+| Metric                                      | Type             | Labels (bounded)                                                                                                            | Alert it backs                    |
+| ------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `payment_status_transitions_total`          | counter          | `from`, `to`, `trigger` (`api`\|`webhook`)                                                                                  | —                                 |
+| `payment_created_total`                     | counter          | `result` (`AUTHORIZED`\|`CAPTURED`\|`FAILED`\|`PENDING`), `currency`                                                        | —                                 |
+| `payment_amount_minor_total`                | counter          | `currency`, `status` (`CAPTURED`\|`REFUNDED`)                                                                               | —                                 |
+| `payment_declines_total`                    | counter          | `reason` (bounded decline codes + `other`\|`unknown`)                                                                       | Decline ratio jumps over baseline |
+| `payment_session_conflicts_total`           | counter          | —                                                                                                                           | —                                 |
+| `payment_provider_request_duration_seconds` | histogram        | `operation` (`authorize`\|`capture`\|`refund`\|`voidAuthorization`), `outcome` (`ok`\|`declined`\|`unavailable`\|`timeout`) | —                                 |
+| `payment_provider_retries_total`            | counter          | `operation`                                                                                                                 | —                                 |
+| `payment_provider_circuit_state`            | observable gauge | `0` (closed), `1` (half-open), `2` (open)                                                                                   | Circuit `OPEN` > 1 min            |
+| `payment_provider_circuit_rejections_total` | counter          | `operation`                                                                                                                 | Circuit `OPEN` > 1 min            |
+| `payment_webhook_events_total`              | counter          | `type`, `outcome` (`applied`\|`duplicate`\|`ignored`), `reason`                                                             | —                                 |
+| `payment_webhook_signature_failures_total`  | counter          | —                                                                                                                           | Signature failures rising         |
+| `payment_idempotency_total`                 | counter          | `result` (`new`\|`replayed`\|`mismatch`\|`in_progress`\|`store_error`)                                                      | —                                 |
+
+## 10. HTTP RED, Runtime & DB Pool Alerts (Prometheus / Grafana)
+
+The service pushes OTLP metrics every 15 s to `observability.alloy:4318` (with `OTEL_METRICS_EXPORTER=otlp` in `appDefinitions/ninjava/payment-service.yml`).
+
+### Alert rules
+
+| Alert                             | Condition                                                                                                                                                                                                                      | Action                                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **High `POST /payments` latency** | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=~".*payment-service", http_request_method="POST", http_route="/payments"}[5m]))) > 3` for 5 min                                    | Check Tempo exemplars on the latency panel to see whether time is spent in Stripe (`POST /v1/payment_intents`) or Postgres.          |
+| **High 5xx error ratio**          | `sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service", http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service"}[5m])) > 0.02` for 5 min | Check Loki logs and Tempo error traces (`502` points to Stripe; `500` points to DB/internal).                                        |
+| **DB pool saturation**            | `db_pool_pending_acquires{job=~".*payment-service"} > 0` sustained                                                                                                                                                             | Check `db_pool_used` vs `DB_POOL_MAX` (10) and `pg` span durations for slow queries or locks.                                        |
+| **Rate limit hit on `/payments`** | `increase(payment_rate_limit_exceeded_total{job=~".*payment-service"}[5m]) > 0`                                                                                                                                                | Booking shares a single IP; any 429 means legitimate traffic is being dropped. Investigate traffic spike or adjust `RATE_LIMIT_MAX`. |

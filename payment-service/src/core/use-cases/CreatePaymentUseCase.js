@@ -13,13 +13,23 @@ const { PaymentAlreadyExistsError, ProviderUnavailableError } = require('../doma
 //
 // The returned payment carries nextAction: it is only set while the customer still has
 // to act (e.g. 3-D Secure) and is never persisted.
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentCreated() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+  paymentSessionConflict() {},
+};
+
 class CreatePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, sessionId, amount, currency, paymentMethodToken, idempotencyKey }) {
@@ -31,24 +41,34 @@ class CreatePaymentUseCase {
       existing.status !== PaymentStatus.FAILED &&
       existing.status !== PaymentStatus.VOID
     ) {
+      this.#paymentMetrics.paymentSessionConflict();
       throw new PaymentAlreadyExistsError(sessionId);
     }
 
     // Throws PaymentAlreadyExistsError if another request reserved the Session meanwhile.
-    const payment = await this.#paymentRepository.save(
-      Payment.create({ sessionId, userId, amount, currency }),
-    );
+    let payment;
+    try {
+      payment = await this.#paymentRepository.save(
+        Payment.create({ sessionId, userId, amount, currency }),
+      );
+    } catch (err) {
+      if (err instanceof PaymentAlreadyExistsError) {
+        this.#paymentMetrics.paymentSessionConflict();
+      }
+      throw err;
+    }
 
     let nextAction;
+    let providerResult;
     try {
-      const result = await this.#paymentProvider.authorize({
+      providerResult = await this.#paymentProvider.authorize({
         paymentId: payment.id,
         amount: payment.amount,
         currency: payment.currency,
         paymentMethodToken,
         idempotencyKey,
       });
-      nextAction = this.#apply(payment, result);
+      nextAction = this.#apply(payment, providerResult);
     } catch (err) {
       // The provider is unavailable (or answered something unknown): release the
       // Session so the retry starts clean. The retry reuses the idempotencyKey, so the
@@ -59,6 +79,26 @@ class CreatePaymentUseCase {
 
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
+
+    this.#paymentMetrics.paymentCreated({ result: saved.status, currency: saved.currency });
+    if (saved.status !== PaymentStatus.PENDING) {
+      this.#paymentMetrics.paymentTransitioned({
+        from: PaymentStatus.PENDING,
+        to: saved.status,
+        trigger: 'api',
+      });
+    }
+    if (saved.status === PaymentStatus.CAPTURED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.CAPTURED,
+      });
+    }
+    if (providerResult.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: providerResult.declineReason });
+    }
+
     return saved;
   }
 

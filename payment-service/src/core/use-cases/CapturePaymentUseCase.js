@@ -6,14 +6,22 @@ const {
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
 
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+};
+
 // Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed).
 class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, paymentId, idempotencyKey }) {
@@ -32,6 +40,7 @@ class CapturePaymentUseCase {
       idempotencyKey,
     });
 
+    const previousStatus = payment.status;
     switch (result.status) {
       case PaymentStatus.CAPTURED:
         payment.capture(result.providerReference);
@@ -46,8 +55,28 @@ class CapturePaymentUseCase {
         throw new ProviderUnavailableError(`Unexpected provider status: ${result.status}`);
     }
 
+    const saved = await this.#paymentRepository.save(payment);
+
+    if (saved.status !== previousStatus) {
+      this.#paymentMetrics.paymentTransitioned({
+        from: previousStatus,
+        to: saved.status,
+        trigger: 'api',
+      });
+    }
+    if (saved.status === PaymentStatus.CAPTURED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.CAPTURED,
+      });
+    }
+    if (result.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: result.declineReason });
+    }
+
     // Booking learns the result (including FAILED) from this use case's response.
-    return this.#paymentRepository.save(payment);
+    return saved;
   }
 }
 

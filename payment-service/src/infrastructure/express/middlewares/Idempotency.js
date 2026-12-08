@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const api = require('@opentelemetry/api');
 const { HttpError } = require('../HttpError');
 
 // Same JSON for the same data, whatever the key order the client used.
@@ -34,6 +35,11 @@ function hashRequest(req) {
  * - Same key while the first request is still running: 409 IDEMPOTENCY_IN_PROGRESS.
  */
 function idempotency(idempotencyStore) {
+  const meter = api.metrics.getMeter('payment-service.http');
+  const idempotencyCounter = meter.createCounter('payment_idempotency_total', {
+    description: 'Total idempotency key checks by result',
+  });
+
   return async (req, res, next) => {
     try {
       const key = req.get('Idempotency-Key');
@@ -46,10 +52,17 @@ function idempotency(idempotencyStore) {
       }
 
       const requestHash = hashRequest(req);
-      const existing = await idempotencyStore.claim({ key, requestHash });
+      let existing;
+      try {
+        existing = await idempotencyStore.claim({ key, requestHash });
+      } catch (err) {
+        idempotencyCounter.add(1, { result: 'store_error' });
+        throw err;
+      }
 
       if (existing) {
         if (existing.requestHash !== requestHash) {
+          idempotencyCounter.add(1, { result: 'mismatch' });
           throw new HttpError(
             409,
             'IDEMPOTENCY_KEY_MISMATCH',
@@ -57,16 +70,20 @@ function idempotency(idempotencyStore) {
           );
         }
         if (existing.responseStatus === null || existing.responseStatus === undefined) {
+          idempotencyCounter.add(1, { result: 'in_progress' });
           throw new HttpError(
             409,
             'IDEMPOTENCY_IN_PROGRESS',
             'A request with this Idempotency-Key is still being processed',
           );
         }
+        idempotencyCounter.add(1, { result: 'replayed' });
         res.set('Idempotent-Replayed', 'true');
         res.status(existing.responseStatus).json(existing.responseBody);
         return;
       }
+
+      idempotencyCounter.add(1, { result: 'new' });
 
       // Store the outcome before the response leaves, so a retry that arrives right
       // after it already finds it.

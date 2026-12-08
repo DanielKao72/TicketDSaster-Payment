@@ -9,6 +9,7 @@ const { errorHandler } = require('./middlewares/ErrorHandler');
 const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
+const { NoopPaymentMetrics } = require('../../adapters/metrics/NoopPaymentMetrics');
 const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseCase');
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
@@ -34,6 +35,8 @@ function buildApp({
   authorizeOptions = {},
   // pino instance for the request logs (src/index.js). Without it (tests) no request is logged.
   pinoLogger = null,
+  // paymentMetrics defaults to Noop so tests that don't pass it still work.
+  paymentMetrics = new NoopPaymentMetrics(),
 } = {}) {
   const app = express();
 
@@ -103,7 +106,7 @@ function buildApp({
   app.use(healthRoutes);
 
   if (paymentRepository) {
-    const ports = { paymentRepository, paymentProvider };
+    const ports = { paymentRepository, paymentProvider, paymentMetrics };
     const paymentController = new PaymentController({
       createPayment: new CreatePaymentUseCase(ports),
       getPayment: new GetPaymentUseCase(ports),
@@ -125,6 +128,7 @@ function buildApp({
       handleProviderWebhook: new HandleProviderWebhookUseCase({
         paymentRepository,
         processedEventStore,
+        paymentMetrics,
       }),
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));

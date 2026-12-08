@@ -29,6 +29,7 @@ const {
 } = require('./adapters/repositories/InMemoryProcessedEventStore');
 const { createPinoLogger } = require('./infrastructure/logging/Logger');
 const { PinoLogger } = require('./adapters/logging/PinoLogger');
+const { OtelPaymentMetrics } = require('./adapters/metrics/OtelPaymentMetrics');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -102,6 +103,7 @@ const { knex, ...stores } = buildStores();
 const app = buildApp({
   ...stores,
   paymentProvider: buildPaymentProvider(),
+  paymentMetrics: new OtelPaymentMetrics(),
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
