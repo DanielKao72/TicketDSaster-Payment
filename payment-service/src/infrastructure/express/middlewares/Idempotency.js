@@ -99,7 +99,12 @@ function idempotency(idempotencyStore) {
                 responseBody: body,
               });
         settled
-          .catch((err) => console.error('Could not store the idempotent response', err))
+          .catch((err) =>
+            req.log?.error(
+              { err: { message: err?.message, name: err?.name } },
+              'could not store idempotent response',
+            ),
+          )
           .finally(() => sendJson(body));
         return res;
       };

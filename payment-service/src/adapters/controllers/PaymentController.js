@@ -55,18 +55,47 @@ function setPaymentAttributes(span, payment) {
   });
 }
 
+// HTTP status of a PATCH /authorize answer, by the token status it reports.
+const AUTHORIZE_STATUS = {
+  AUTHORIZED: 200,
+  CAPTURED: 200,
+  PENDING: 202,
+  DECLINED: 400,
+  VOID: 429,
+};
+
 class PaymentController {
+  #initPayment;
   #createPayment;
   #getPayment;
   #capturePayment;
   #refundPayment;
+  #authorizePayment;
 
-  constructor({ createPayment, getPayment, capturePayment, refundPayment }) {
+  constructor({
+    initPayment,
+    createPayment,
+    getPayment,
+    capturePayment,
+    refundPayment,
+    authorizePayment,
+  }) {
+    this.#initPayment = initPayment;
     this.#createPayment = createPayment;
     this.#getPayment = getPayment;
     this.#capturePayment = capturePayment;
     this.#refundPayment = refundPayment;
+    this.#authorizePayment = authorizePayment;
   }
+
+  init = async (req, res) => {
+    const { created, payment } = await withUseCaseSpan('payment.init', async (span) => {
+      const result = await this.#initPayment.execute({ ...req.body, userId: req.user.id });
+      setPaymentAttributes(span, result.payment);
+      return result;
+    });
+    res.status(created ? 201 : 200).json({ token: payment.token, expiresAt: payment.expiresAt });
+  };
 
   create = async (req, res) => {
     const payment = await withUseCaseSpan('payment.create', async (span) => {
@@ -125,6 +154,22 @@ class PaymentController {
       return payment;
     });
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
+  };
+
+  // PATCH /authorize answers { token, status } only: the Front already knows the
+  // payment, it only needs the token outcome. The token is echoed as sent.
+  authorize = async (req, res) => {
+    const { status, nextAction } = await this.#authorizePayment.execute({
+      userId: req.user.id,
+      token: req.body.token,
+      cardDetails: req.body.cardDetails,
+      idempotencyKey: req.get('Idempotency-Key'),
+    });
+    res.status(AUTHORIZE_STATUS[status]).json({
+      token: req.body.token,
+      status,
+      ...(nextAction ? { nextAction } : {}),
+    });
   };
 }
 

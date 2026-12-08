@@ -92,15 +92,15 @@ replay the original response.
 
 ## 6. Tracing a payment through the system (OpenTelemetry)
 
-Every request carries one trace from Traefik through this service to Stripe,
-Postgres and Booking, visible in Tempo (Grafana → Explore → Tempo).
+Every request carries one trace from Traefik through this service to Stripe
+and Postgres, visible in Tempo (Grafana → Explore → Tempo).
 
 1. Get the trace id from the caller: every response carries it in the
    `traceresponse` and `X-Trace-Id` headers, and every error body in
    `error.traceId`. Booking quotes it in bug reports.
 2. In Tempo, search by that trace id. A `POST /payments` trace reads:
    `traefik → payment-service (POST /payments, payment.create)` → `pg` spans →
-   `POST /v1/payment_intents` (Stripe) → Booking notify when the payment FAILs.
+   `POST /v1/payment_intents` (Stripe).
    Webhooks arrive without a parent and start their own root trace
    (`webhook.handle`, with `stripe.event_id` / `stripe.event_type`).
 3. `GET /health` creates no spans on purpose (the orchestrator polls it
@@ -128,36 +128,75 @@ env:
     value: parentbased_always_on # follow Traefik's decision (sampleRate 1.0)
 ```
 
-## 7. Business Metrics & Alerts (Prometheus / Grafana)
+## 7. VOID tokens (PATCH /authorize attempt limit)
+
+**Symptom:** a buyer reports the Front answers 429 and the payment is `VOID`.
+
+```sql
+SELECT p.id, p.status, p.authorize_attempts, p.authorize_attempts_window_started_at,
+       p.decline_reason, p.updated_at
+FROM payments p
+WHERE p.id = '<paymentId>';
+```
+
+1. `authorize_attempts` reached `AUTHORIZE_MAX_ATTEMPTS` (default 3) within
+   `AUTHORIZE_WINDOW_MS` (default 10 minutes): the token is void and can no longer
+   be authorized or captured. This is by design (ADR-006) — do not un-void it by hand.
+2. The buyer starts over: Booking issues a new token (POST /init) for the Session.
+   A VOID payment never blocks a new payment for the same Session.
+3. If the attempts look wrong (e.g. attempts counted without a card try), check
+   `transactions` for the failed CHARGE rows: only a provider decline counts; a
+   provider outage (502) never counts, and a network retry with the same
+   `Idempotency-Key` replays the original answer without counting again.
+
+## 8. Structured Logs (Grafana / Loki)
+
+The payment service writes single-line JSON logs to `stdout` (collected by Grafana Alloy into Loki). Sensitive headers (`Authorization`, `Stripe-Signature`, `Cookie`, `Idempotency-Key`) and request/response bodies are redacted and never logged.
+
+### Common LogQL queries
+
+Find all error logs for the service:
+
+```logql
+{container="ninjava.payment-service"} | level="error"
+```
+
+Find all logs related to a specific payment:
+
+```logql
+{container="ninjava.payment-service"} | json | paymentId="<payment-uuid>"
+```
+
+Correlate a log line with its distributed trace in Tempo using the `trace_id` field attached to each JSON log entry.
+
+## 9. Business Metrics & Alerts (Prometheus / Grafana)
 
 All custom domain and integration metrics are prefixed with `payment_` and use bounded enum labels only (never payment IDs, user IDs, amounts, or card data).
 
-| Metric | Type | Labels (bounded) | Alert it backs |
-|---|---|---|---|
-| `payment_status_transitions_total` | counter | `from`, `to`, `trigger` (`api`\|`webhook`) | — |
-| `payment_created_total` | counter | `result` (`AUTHORIZED`\|`CAPTURED`\|`FAILED`\|`PENDING`), `currency` | — |
-| `payment_amount_minor_total` | counter | `currency`, `status` (`CAPTURED`\|`REFUNDED`) | — |
-| `payment_declines_total` | counter | `reason` (bounded decline codes + `other`\|`unknown`) | Decline ratio jumps over baseline |
-| `payment_session_conflicts_total` | counter | — | — |
-| `payment_provider_request_duration_seconds` | histogram | `operation` (`authorize`\|`capture`\|`refund`), `outcome` (`ok`\|`declined`\|`unavailable`\|`timeout`) | — |
-| `payment_provider_retries_total` | counter | `operation` | — |
-| `payment_provider_circuit_state` | observable gauge | `0` (closed), `1` (half-open), `2` (open) | Circuit `OPEN` > 1 min |
-| `payment_provider_circuit_rejections_total` | counter | `operation` | Circuit `OPEN` > 1 min |
-| `payment_webhook_events_total` | counter | `type`, `outcome` (`applied`\|`duplicate`\|`ignored`), `reason` | — |
-| `payment_webhook_signature_failures_total` | counter | — | Signature failures rising |
-| `payment_booking_notifications_total` | counter | `outcome` (`delivered`\|`rejected_4xx`\|`failed_after_retries`) | `failed_after_retries` > 0 |
-| `payment_booking_notification_attempts` | histogram | — | — |
-| `payment_idempotency_total` | counter | `result` (`new`\|`replayed`\|`mismatch`\|`in_progress`\|`store_error`) | — |
+| Metric                                      | Type             | Labels (bounded)                                                                                                            | Alert it backs                    |
+| ------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `payment_status_transitions_total`          | counter          | `from`, `to`, `trigger` (`api`\|`webhook`)                                                                                  | —                                 |
+| `payment_created_total`                     | counter          | `result` (`AUTHORIZED`\|`CAPTURED`\|`FAILED`\|`PENDING`), `currency`                                                        | —                                 |
+| `payment_amount_minor_total`                | counter          | `currency`, `status` (`CAPTURED`\|`REFUNDED`)                                                                               | —                                 |
+| `payment_declines_total`                    | counter          | `reason` (bounded decline codes + `other`\|`unknown`)                                                                       | Decline ratio jumps over baseline |
+| `payment_session_conflicts_total`           | counter          | —                                                                                                                           | —                                 |
+| `payment_provider_request_duration_seconds` | histogram        | `operation` (`authorize`\|`capture`\|`refund`\|`voidAuthorization`), `outcome` (`ok`\|`declined`\|`unavailable`\|`timeout`) | —                                 |
+| `payment_provider_retries_total`            | counter          | `operation`                                                                                                                 | —                                 |
+| `payment_provider_circuit_state`            | observable gauge | `0` (closed), `1` (half-open), `2` (open)                                                                                   | Circuit `OPEN` > 1 min            |
+| `payment_provider_circuit_rejections_total` | counter          | `operation`                                                                                                                 | Circuit `OPEN` > 1 min            |
+| `payment_webhook_events_total`              | counter          | `type`, `outcome` (`applied`\|`duplicate`\|`ignored`), `reason`                                                             | —                                 |
+| `payment_webhook_signature_failures_total`  | counter          | —                                                                                                                           | Signature failures rising         |
+| `payment_idempotency_total`                 | counter          | `result` (`new`\|`replayed`\|`mismatch`\|`in_progress`\|`store_error`)                                                      | —                                 |
 
-## 7. HTTP RED, Runtime & DB Pool Alerts (Prometheus / Grafana)
+## 10. HTTP RED, Runtime & DB Pool Alerts (Prometheus / Grafana)
 
 The service pushes OTLP metrics every 15 s to `observability.alloy:4318` (with `OTEL_METRICS_EXPORTER=otlp` in `appDefinitions/ninjava/payment-service.yml`).
 
 ### Alert rules
 
-| Alert | Condition | Action |
-|---|---|---|
-| **High `POST /payments` latency** | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=~".*payment-service", http_request_method="POST", http_route="/payments"}[5m]))) > 3` for 5 min | Check Tempo exemplars on the latency panel to see whether time is spent in Stripe (`POST /v1/payment_intents`) or Postgres. |
-| **High 5xx error ratio** | `sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service", http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service"}[5m])) > 0.02` for 5 min | Check Loki logs and Tempo error traces (`502` points to Stripe; `500` points to DB/internal). |
-| **DB pool saturation** | `db_pool_pending_acquires{job=~".*payment-service"} > 0` sustained | Check `db_pool_used` vs `DB_POOL_MAX` (10) and `pg` span durations for slow queries or locks. |
-| **Rate limit hit on `/payments`** | `increase(payment_rate_limit_exceeded_total{job=~".*payment-service"}[5m]) > 0` | Booking shares a single IP; any 429 means legitimate traffic is being dropped. Investigate traffic spike or adjust `RATE_LIMIT_MAX`. |
+| Alert                             | Condition                                                                                                                                                                                                                      | Action                                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **High `POST /payments` latency** | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=~".*payment-service", http_request_method="POST", http_route="/payments"}[5m]))) > 3` for 5 min                                    | Check Tempo exemplars on the latency panel to see whether time is spent in Stripe (`POST /v1/payment_intents`) or Postgres.          |
+| **High 5xx error ratio**          | `sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service", http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{job=~".*payment-service"}[5m])) > 0.02` for 5 min | Check Loki logs and Tempo error traces (`502` points to Stripe; `500` points to DB/internal).                                        |
+| **DB pool saturation**            | `db_pool_pending_acquires{job=~".*payment-service"} > 0` sustained                                                                                                                                                             | Check `db_pool_used` vs `DB_POOL_MAX` (10) and `pg` span durations for slow queries or locks.                                        |
+| **Rate limit hit on `/payments`** | `increase(payment_rate_limit_exceeded_total{job=~".*payment-service"}[5m]) > 0`                                                                                                                                                | Booking shares a single IP; any 429 means legitimate traffic is being dropped. Investigate traffic spike or adjust `RATE_LIMIT_MAX`. |

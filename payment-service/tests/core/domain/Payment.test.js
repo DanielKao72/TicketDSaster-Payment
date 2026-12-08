@@ -102,11 +102,13 @@ test('toSnapshot round-trips through fromPersistence', () => {
 
 test('PAYMENT_STATUSES matches the payment_status enum', () => {
   assert.deepStrictEqual(PAYMENT_STATUSES, [
+    'INITIALIZED',
     'PENDING',
     'AUTHORIZED',
     'CAPTURED',
     'FAILED',
     'REFUNDED',
+    'VOID',
   ]);
 });
 
@@ -197,4 +199,164 @@ test('transactions cannot be mutated from outside', () => {
   payment.transactions.push({ type: 'REFUND' });
 
   assert.strictEqual(payment.transactions.length, 0);
+});
+
+test('VOID is terminal: INITIALIZED, PENDING and FAILED void directly, nothing leaves VOID', () => {
+  const initialized = paymentIn('INITIALIZED');
+  const pending = Payment.create(VALID_PAYMENT);
+  const failed = paymentIn('FAILED');
+  const voided = paymentIn('VOID');
+
+  initialized.void();
+  pending.void();
+  failed.void();
+
+  assert.strictEqual(initialized.status, 'VOID');
+  assert.strictEqual(pending.status, 'VOID');
+  assert.strictEqual(failed.status, 'VOID');
+  for (const transition of ['authorize', 'capture', 'fail', 'refund', 'void']) {
+    assert.throws(() => voided[transition](), InvalidPaymentTransitionError);
+  }
+  for (const status of ['CAPTURED', 'REFUNDED']) {
+    assert.throws(() => paymentIn(status).void(), InvalidPaymentTransitionError);
+  }
+});
+
+test('an AUTHORIZED payment voids only once the provider released the hold', () => {
+  const authorized = paymentIn('AUTHORIZED');
+
+  // void() would drop the hold at the provider: it is refused.
+  assert.throws(() => authorized.void(), InvalidPaymentTransitionError);
+  assert.strictEqual(authorized.status, 'AUTHORIZED');
+
+  authorized.voidAuthorization('ch_1');
+
+  assert.strictEqual(authorized.status, 'VOID');
+  assert.deepStrictEqual(
+    authorized.transactions.map(({ type, status, providerReference }) => ({
+      type,
+      status,
+      providerReference,
+    })),
+    [{ type: 'VOID', status: 'SUCCEEDED', providerReference: 'ch_1' }],
+  );
+  for (const status of ['INITIALIZED', 'PENDING', 'FAILED', 'CAPTURED', 'VOID']) {
+    assert.throws(() => paymentIn(status).voidAuthorization('ch_1'), InvalidPaymentTransitionError);
+  }
+});
+
+test('Payment.init issues an INITIALIZED pay_tok_<id> token with its seats and expiry', () => {
+  const payment = Payment.init({
+    userId: VALID_PAYMENT.userId,
+    purchaseId: VALID_PAYMENT.sessionId,
+    eventSeatIds: ['seat-2', 'seat-1'],
+    expiresAt: '2026-12-07T20:00:00Z',
+    amount: 150000,
+    currency: 'MXN',
+  });
+
+  assert.strictEqual(payment.status, 'INITIALIZED');
+  assert.strictEqual(payment.token, `pay_tok_${payment.id}`);
+  assert.strictEqual(payment.userId, VALID_PAYMENT.userId);
+  assert.strictEqual(payment.sessionId, VALID_PAYMENT.sessionId);
+  assert.strictEqual(payment.expiresAt, '2026-12-07T20:00:00.000Z');
+  assert.ok(payment.hasSameSeats(['seat-1', 'seat-2']));
+  assert.ok(!payment.hasSameSeats(['seat-1']));
+  assert.throws(
+    () => Payment.init({ ...VALID_PAYMENT, purchaseId: VALID_PAYMENT.sessionId, amount: 0 }),
+    InvalidMoneyError,
+  );
+});
+
+test('an INITIALIZED token can be authorized, captured at once or declined', () => {
+  const authorized = paymentIn('INITIALIZED');
+  authorized.authorize('ch_1');
+  assert.strictEqual(authorized.status, 'AUTHORIZED');
+
+  const captured = paymentIn('INITIALIZED');
+  captured.capture('ch_2');
+  assert.strictEqual(captured.status, 'CAPTURED');
+
+  const declined = paymentIn('INITIALIZED');
+  declined.recordAuthorizationAttempt({ now: new Date(), windowMs: 60_000 });
+  declined.declineAuthorizationAttempt('card_declined', 'ch_3', 3);
+  assert.strictEqual(declined.status, 'FAILED');
+});
+
+test('a FAILED payment can be authorized again (retry with another card)', () => {
+  const payment = paymentIn('FAILED');
+
+  payment.authorize('ch_2');
+
+  assert.strictEqual(payment.status, 'AUTHORIZED');
+  assert.strictEqual(payment.chargeReference, 'ch_2');
+});
+
+test('declined authorization attempts count and void at the limit', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 1);
+  assert.strictEqual(payment.declineReason, 'card_declined');
+  assert.strictEqual(payment.transactions.at(-1).status, 'FAILED');
+  assert.strictEqual(payment.transactions.at(-1).type, 'CHARGE');
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:01:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 2);
+
+  // The third decline in the window voids the token instead of failing it.
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:02:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'VOID');
+  assert.strictEqual(payment.authorizeAttempts, 3);
+});
+
+test('a declined attempt on a FAILED payment keeps it FAILED and retryable', () => {
+  const payment = paymentIn('FAILED');
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+  payment.declineAuthorizationAttempt('card_declined', 'ch_0', 3);
+
+  assert.strictEqual(payment.status, 'FAILED');
+  assert.strictEqual(payment.authorizeAttempts, 1);
+});
+
+test('the attempt window resets once it expires', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+  const windowMs = 600_000;
+
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs });
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:09:00Z'), windowMs });
+  assert.strictEqual(payment.authorizeAttempts, 2);
+  assert.strictEqual(
+    payment.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:00:00.000Z',
+  );
+
+  // Ten minutes after the window opened, the next attempt starts a new window.
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:10:00Z'), windowMs });
+  assert.strictEqual(payment.authorizeAttempts, 1);
+  assert.strictEqual(
+    payment.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:10:00.000Z',
+  );
+});
+
+test('attempt counting round-trips through toSnapshot', () => {
+  const payment = Payment.create(VALID_PAYMENT);
+  payment.recordAuthorizationAttempt({ now: new Date('2026-12-07T10:00:00Z'), windowMs: 600_000 });
+
+  const restored = Payment.fromPersistence(payment.toSnapshot());
+
+  assert.strictEqual(restored.authorizeAttempts, 1);
+  assert.strictEqual(
+    restored.authorizeAttemptsWindowStartedAt.toISOString(),
+    '2026-12-07T10:00:00.000Z',
+  );
 });

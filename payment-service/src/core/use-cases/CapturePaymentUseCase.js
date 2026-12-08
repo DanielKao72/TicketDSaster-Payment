@@ -5,7 +5,6 @@ const {
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
 const NOOP_METRICS = {
   paymentTransitioned() {},
@@ -17,18 +16,11 @@ const NOOP_METRICS = {
 class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
-  #bookingNotifier;
   #paymentMetrics;
 
-  constructor({
-    paymentRepository,
-    paymentProvider,
-    bookingNotifier,
-    paymentMetrics = NOOP_METRICS,
-  }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
-    this.#bookingNotifier = bookingNotifier;
     this.#paymentMetrics = paymentMetrics;
   }
 
@@ -83,10 +75,7 @@ class CapturePaymentUseCase {
       this.#paymentMetrics.paymentDeclined({ reason: result.declineReason });
     }
 
-    // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
-    // A notification failure is logged only: it must never change this response.
-    await notifyBookingSafely(this.#bookingNotifier, saved, 'CapturePaymentUseCase');
-
+    // Booking learns the result (including FAILED) from this use case's response.
     return saved;
   }
 }

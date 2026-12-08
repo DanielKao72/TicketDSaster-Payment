@@ -8,9 +8,22 @@ function stripeError(type, extra = {}) {
 }
 
 // Fake Stripe SDK client: records every call, so no network is needed.
-function buildProvider({ create, capture, refund, constructEvent } = {}) {
-  const calls = { create: [], capture: [], refund: [] };
+function buildProvider({
+  create,
+  capture,
+  cancel,
+  refund,
+  constructEvent,
+  createPaymentMethod,
+} = {}) {
+  const calls = { create: [], capture: [], cancel: [], refund: [], createPaymentMethod: [] };
   const client = {
+    paymentMethods: {
+      create: async (params) => {
+        calls.createPaymentMethod.push(params);
+        return createPaymentMethod ? createPaymentMethod() : { id: 'pm_card_visa' };
+      },
+    },
     paymentIntents: {
       create: async (params, options) => {
         calls.create.push({ params, options });
@@ -19,6 +32,10 @@ function buildProvider({ create, capture, refund, constructEvent } = {}) {
       capture: async (id, params, options) => {
         calls.capture.push({ id, params, options });
         return capture ? capture() : { id, status: 'succeeded' };
+      },
+      cancel: async (id, params, options) => {
+        calls.cancel.push({ id, params, options });
+        return cancel ? cancel() : { id, status: 'canceled' };
       },
     },
     refunds: {
@@ -69,6 +86,40 @@ describe('StripePaymentProvider.authorize', () => {
       providerReference: 'pi_declined',
       declineReason: 'insufficient_funds',
     });
+  });
+
+  test('card details become a PaymentMethod; only its id reaches the intent', async () => {
+    const { provider, calls } = buildProvider();
+    const result = await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.deepEqual(result, { status: 'AUTHORIZED', providerReference: 'pi_1' });
+    assert.deepEqual(calls.createPaymentMethod, [
+      {
+        type: 'card',
+        card: { number: '4242424242424242', exp_month: 12, exp_year: 2030, cvc: '123' },
+      },
+    ]);
+    assert.equal(calls.create[0].params.payment_method, 'pm_card_visa');
+  });
+
+  test('a card error while creating the PaymentMethod is a FAILED result', async () => {
+    const { provider } = buildProvider({
+      createPaymentMethod: () => {
+        throw stripeError('StripeCardError', { code: 'card_declined' });
+      },
+    });
+    const result = await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4000000000000002', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.strictEqual(result.status, 'FAILED');
+    assert.strictEqual(result.declineReason, 'card_declined');
   });
 
   test('a Stripe outage becomes ProviderUnavailableError', async () => {
@@ -240,6 +291,37 @@ describe('StripePaymentProvider.refund', () => {
 
     assert.equal(calls.refund[0].options.idempotencyKey, 'key-3:refund');
     assert.equal(calls.refund[1].options.idempotencyKey, 'key-3:refund');
+  });
+});
+
+describe('StripePaymentProvider.voidAuthorization', () => {
+  const voidRequest = { paymentId: 'pay_1', providerReference: 'pi_1', idempotencyKey: 'void-1' };
+
+  test('cancels the PaymentIntent and returns VOID', async () => {
+    const { provider, calls } = buildProvider();
+
+    const result = await provider.voidAuthorization(voidRequest);
+
+    assert.deepEqual(result, { status: 'VOID', providerReference: 'pi_1' });
+    assert.equal(calls.cancel[0].id, 'pi_1');
+    assert.deepEqual(calls.cancel[0].params, { cancellation_reason: 'abandoned' });
+    assert.equal(calls.cancel[0].options.idempotencyKey, 'void-1:void');
+  });
+
+  test('any status other than canceled is an error', async () => {
+    const { provider } = buildProvider({
+      cancel: () => ({ id: 'pi_1', status: 'requires_capture' }),
+    });
+    await assert.rejects(() => provider.voidAuthorization(voidRequest), /after cancel/);
+  });
+
+  test('a Stripe outage is ProviderUnavailableError', async () => {
+    const { provider } = buildProvider({
+      cancel: () => {
+        throw stripeError('StripeConnectionError');
+      },
+    });
+    await assert.rejects(() => provider.voidAuthorization(voidRequest), ProviderUnavailableError);
   });
 });
 

@@ -53,22 +53,22 @@ npm start
 
 Desde `payment-service/`:
 
-| Comando | Qué hace |
-|---|---|
-| `npm start` | Arranca el servicio (puerto `PORT`, por defecto 3000) |
-| `npm run lint` | ESLint + verificación de formato con Prettier |
-| `npm run format` | Formatea el código con Prettier |
-| `npm test` | Corre las pruebas (`node --test`). Con `TEST_DATABASE_URL` también corre las que necesitan Postgres, sobre una base que pueden migrar y vaciar |
-| `npm run openapi` | Genera `openapi.json` a partir del código, sin levantar el servidor |
-| `npm run db:migrate` | Aplica las migraciones pendientes (requiere `DATABASE_URL`) |
-| `npm run db:rollback` | Revierte el último lote de migraciones |
-| `npm run db:seed` | Carga los datos de prueba. Se niega a correr con `APP_ENV=production` |
+| Comando               | Qué hace                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm start`           | Arranca el servicio (puerto `PORT`, por defecto 3000)                                                                                          |
+| `npm run lint`        | ESLint + verificación de formato con Prettier                                                                                                  |
+| `npm run format`      | Formatea el código con Prettier                                                                                                                |
+| `npm test`            | Corre las pruebas (`node --test`). Con `TEST_DATABASE_URL` también corre las que necesitan Postgres, sobre una base que pueden migrar y vaciar |
+| `npm run openapi`     | Genera `openapi.json` a partir del código, sin levantar el servidor                                                                            |
+| `npm run db:migrate`  | Aplica las migraciones pendientes (requiere `DATABASE_URL`)                                                                                    |
+| `npm run db:rollback` | Revierte el último lote de migraciones                                                                                                         |
+| `npm run db:seed`     | Carga los datos de prueba. Se niega a correr con `APP_ENV=production`                                                                          |
 
 ## Observabilidad (tracing)
 
 El servicio propaga el contexto de trazas W3C con OpenTelemetry: acepta el
-`traceparent` que Traefik ya reenvía, crea spans para HTTP, Express, Postgres,
-Stripe y la notificación a Booking, e inyecta `traceparent` en las llamadas
+`traceparent` que Traefik ya reenvía, crea spans para HTTP, Express, Postgres
+y Stripe, e inyecta `traceparent` en las llamadas
 salientes. Cada respuesta lleva los headers `traceresponse` y `X-Trace-Id`, y
 cada error incluye `traceId` en el cuerpo, para encontrar la traza en Tempo.
 
@@ -96,10 +96,10 @@ scripts/bump.sh --dry-run                # solo muestra la siguiente versión
 scripts/changelog.sh HEAD                # vista previa de las notas del release
 ```
 
-| Versión | Se despliega en |
-|---|---|
-| Major (`v2.0.0`) | dev y producción |
-| Minor (`v1.5.0`) | solo dev |
+| Versión          | Se despliega en                  |
+| ---------------- | -------------------------------- |
+| Major (`v2.0.0`) | dev y producción                 |
+| Minor (`v1.5.0`) | solo dev                         |
 | Patch (`v1.4.3`) | no se despliega; solo se publica |
 
 Al subir el tag, `.github/workflows/release.yml` construye la imagen y la sube al registry del tailnet como `ninjava-payment-service` (tags `M.m.p`, `M.m`, `M` y `latest` en versiones estables; necesita los secrets `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_AUDIENCE`, `REGISTRY_USER` y `REGISTRY_PASS`). Después crea el release en GitHub con las notas generadas a partir de los commits y adjunta el `openapi.json` versionado. Un tag publicado no se mueve ni se reutiliza: si algo sale mal, se publica una versión nueva.

@@ -1,0 +1,169 @@
+const { test, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const jwt = require('jsonwebtoken');
+const { buildApp } = require('../../../../src/infrastructure/express/App');
+const {
+  InMemoryPaymentRepository,
+} = require('../../../../src/adapters/repositories/InMemoryPaymentRepository');
+const {
+  InMemoryIdempotencyStore,
+} = require('../../../../src/adapters/repositories/InMemoryIdempotencyStore');
+const { FakePaymentProvider } = require('../../../../src/adapters/providers/FakePaymentProvider');
+
+const JWT_SECRET = 'test-secret';
+const FAN_ID = '00000000-0000-4000-8000-000000000001';
+const OTHER_FAN_ID = '00000000-0000-4000-8000-000000000002';
+const EXPIRES_AT = '2026-12-07T20:00:00.000Z';
+const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
+
+let paymentRepository;
+let server;
+let baseUrl;
+let keySeq = 0;
+
+function tokenFor(sub = FAN_ID, role = 'Fan') {
+  return jwt.sign({ sub, role }, JWT_SECRET, { expiresIn: '5m' });
+}
+
+function request(
+  path,
+  { method = 'POST', body, key = `key-${++keySeq}`, token = tokenFor() } = {},
+) {
+  return fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(key ? { 'Idempotency-Key': key } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+function initBody(overrides = {}) {
+  return {
+    purchaseId: randomUUID(),
+    expiresAt: EXPIRES_AT,
+    eventSeatIds: ['seat-1', 'seat-2'],
+    amount: 150000,
+    currency: 'MXN',
+    ...overrides,
+  };
+}
+
+async function postInit(body, options) {
+  const res = await request('/init', { body, ...options });
+  return { status: res.status, body: await res.json() };
+}
+
+beforeEach(() => {
+  paymentRepository = new InMemoryPaymentRepository();
+  const app = buildApp({
+    paymentRepository,
+    paymentProvider: new FakePaymentProvider(),
+    idempotencyStore: new InMemoryIdempotencyStore(),
+    jwtConfig: { secret: JWT_SECRET },
+  });
+  server = app.listen(0);
+  baseUrl = `http://localhost:${server.address().port}`;
+});
+
+afterEach(() => {
+  server.close();
+});
+
+test('creates an INITIALIZED payment token owned by the buyer (201)', async () => {
+  const body = initBody();
+
+  const res = await postInit(body);
+
+  assert.equal(res.status, 201);
+  assert.match(res.body.token, /^pay_tok_[0-9a-f-]{36}$/);
+  assert.equal(res.body.expiresAt, EXPIRES_AT);
+  const saved = await paymentRepository.findBySessionId(body.purchaseId);
+  assert.equal(saved.status, 'INITIALIZED');
+  assert.equal(saved.userId, FAN_ID);
+  assert.equal(res.body.token, `pay_tok_${saved.id}`);
+});
+
+test('returns the same token (200) for the same purchaseId and seats in any order', async () => {
+  const body = initBody();
+  const first = await postInit(body);
+
+  const second = await postInit({ ...body, eventSeatIds: ['seat-2', 'seat-1'] });
+
+  assert.equal(second.status, 200);
+  assert.equal(second.body.token, first.body.token);
+  assert.equal(second.body.expiresAt, EXPIRES_AT);
+});
+
+test('voids the previous token and issues a new one when the seats change', async () => {
+  const body = initBody({ eventSeatIds: ['seat-1'] });
+  const first = await postInit(body);
+  const firstPayment = await paymentRepository.findBySessionId(body.purchaseId);
+
+  const second = await postInit({ ...body, eventSeatIds: ['seat-1', 'seat-2'] });
+
+  assert.equal(second.status, 201);
+  assert.notEqual(second.body.token, first.body.token);
+  assert.equal((await paymentRepository.findById(firstPayment.id)).status, 'VOID');
+});
+
+test('the token authorizes with PATCH /authorize, and a seat change releases that hold', async () => {
+  const body = initBody();
+  const { body: init } = await postInit(body);
+
+  const authorized = await request('/authorize', {
+    method: 'PATCH',
+    body: { token: init.token, cardDetails: GOOD_CARD },
+  });
+  assert.equal(authorized.status, 200);
+  assert.deepEqual(await authorized.json(), { token: init.token, status: 'AUTHORIZED' });
+
+  const replaced = await postInit({ ...body, eventSeatIds: ['seat-3'] });
+
+  assert.equal(replaced.status, 201);
+  const old = await paymentRepository.findById(init.token.slice('pay_tok_'.length));
+  assert.equal(old.status, 'VOID');
+  assert.equal(old.transactions.at(-1).type, 'VOID');
+});
+
+test('rejects a request without a JWT (401) or from a role other than Fan (403)', async () => {
+  assert.equal((await postInit(initBody(), { token: null })).status, 401);
+  assert.equal((await postInit(initBody(), { token: tokenFor(FAN_ID, 'Organizer') })).status, 403);
+});
+
+test("rejects another buyer's purchase session (403)", async () => {
+  const body = initBody();
+  await postInit(body);
+
+  const res = await postInit(body, { token: tokenFor(OTHER_FAN_ID) });
+
+  assert.equal(res.status, 403);
+});
+
+test('requires an Idempotency-Key (400) and replays the response for a repeated key', async () => {
+  assert.equal((await postInit(initBody(), { key: null })).status, 400);
+
+  const body = initBody();
+  const first = await postInit(body, { key: 'init-once' });
+  const replay = await postInit(body, { key: 'init-once' });
+
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 201);
+  assert.deepEqual(replay.body, first.body);
+});
+
+test('rejects invalid payloads with 400, including a missing amount or currency', async () => {
+  const invalid = [
+    { purchaseId: 'not-a-uuid', expiresAt: 'invalid', eventSeatIds: [] },
+    initBody({ amount: undefined }),
+    initBody({ currency: undefined }),
+    initBody({ amount: 0 }),
+    initBody({ currency: 'mxn' }),
+  ];
+  for (const body of invalid) {
+    assert.equal((await postInit(body)).status, 400, JSON.stringify(body));
+  }
+});

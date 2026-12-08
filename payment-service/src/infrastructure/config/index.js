@@ -117,6 +117,7 @@ const config = {
   appEnv,
   port: Number(process.env.PORT) || 3000,
   appVersion: process.env.APP_VERSION || version,
+  logLevel: process.env.LOG_LEVEL || (appEnv === 'development' ? 'debug' : 'info'),
   database: readDatabaseConfig(),
   // 'postgres' uses the Payment Store; 'memory' runs without a database (data is lost on restart).
   paymentStore: process.env.PAYMENT_STORE || 'memory',
@@ -139,11 +140,13 @@ const config = {
     windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
     max: Number(process.env.RATE_LIMIT_MAX) || 1000,
   },
-  // PROVISIONAL: pendiente de confirmar con Booking (reunión 7 nov: notificamos FAILED).
-  booking: {
-    notifyUrl: process.env.BOOKING_NOTIFY_URL || null,
-    serviceToken: process.env.BOOKING_SERVICE_TOKEN || null,
-    notifyTimeoutMs: Number(process.env.BOOKING_NOTIFY_TIMEOUT_MS) || 3000,
+  // PATCH /authorize (ADR-006, issue #38): how many times the buyer may try to
+  // authorize the same token, and the window those attempts are counted in. A
+  // declined attempt counts; a provider outage does not (it never reaches a
+  // decision). At the limit the token becomes VOID.
+  authorize: {
+    maxAttempts: readInteger('AUTHORIZE_MAX_ATTEMPTS', 3, { min: 1 }),
+    windowMs: readInteger('AUTHORIZE_WINDOW_MS', 10 * 60 * 1000, { min: 1 }),
   },
 };
 

@@ -16,7 +16,6 @@ initTelemetry({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
 const { test, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const http = require('node:http');
 const jwt = require('jsonwebtoken');
 const { buildApp } = require('../../../src/infrastructure/express/App');
 const {
@@ -30,7 +29,6 @@ const {
 } = require('../../../src/adapters/repositories/InMemoryProcessedEventStore');
 const { FakePaymentProvider } = require('../../../src/adapters/providers/FakePaymentProvider');
 const { StripeWebhookAdapter } = require('../../../src/adapters/providers/StripeWebhookAdapter');
-const { HttpBookingNotifier } = require('../../../src/adapters/notifiers/HttpBookingNotifier');
 const { CreatePaymentUseCase } = require('../../../src/core/use-cases/CreatePaymentUseCase');
 const { PAYMENT_REQUEST } = require('../../core/use-cases/Fixtures');
 
@@ -50,7 +48,6 @@ const PAYMENT_BODY = {
 
 let server;
 let baseUrl;
-let bookingStub;
 let paymentRepository;
 
 function tokenFor(sub = FAN_ID, role = 'Fan') {
@@ -84,32 +81,6 @@ function request(path, { method = 'GET', body, key } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
-}
-
-// Local Booking stub: records every notification request (headers included).
-function startBookingStub(responses) {
-  const received = [];
-  const queue = [...responses];
-  const stub = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      received.push({ method: req.method, url: req.url, headers: req.headers });
-      const { status = 200 } = queue.shift() ?? {};
-      res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end('{}');
-    });
-  });
-  return new Promise((resolve) => {
-    stub.listen(0, '127.0.0.1', () => {
-      resolve({
-        server: stub,
-        baseUrl: `http://127.0.0.1:${stub.address().port}`,
-        received,
-        close: () => stub.close(),
-      });
-    });
-  });
 }
 
 function signWebhook(body, timestamp = Math.floor(Date.now() / 1000)) {
@@ -159,8 +130,6 @@ after(async () => {
 
 beforeEach(async () => {
   exporter.reset();
-  bookingStub = await startBookingStub([{ status: 200 }]);
-
   paymentRepository = new InMemoryPaymentRepository();
   const app = buildApp({
     paymentRepository,
@@ -168,11 +137,6 @@ beforeEach(async () => {
     idempotencyStore: new InMemoryIdempotencyStore(),
     processedEventStore: new InMemoryProcessedEventStore(),
     webhookAdapter: new StripeWebhookAdapter({ webhookSecret: WEBHOOK_SECRET }),
-    bookingNotifier: new HttpBookingNotifier({
-      notifyUrl: bookingStub.baseUrl,
-      serviceToken: null,
-      timeoutMs: 2000,
-    }),
     jwtConfig: { secret: JWT_SECRET },
   });
   server = app.listen(0);
@@ -181,7 +145,6 @@ beforeEach(async () => {
 
 afterEach(() => {
   server.close();
-  bookingStub.close();
 });
 
 test('an incoming traceparent is continued: response carries it back and spans share the trace id', async () => {
@@ -249,62 +212,7 @@ test('GET /health creates no spans', async () => {
   assert.equal(response.headers.get('X-Trace-Id'), null);
 });
 
-test('the Booking notification carries the request traceparent, and retries are separate child spans', async () => {
-  // First notify attempt fails (503), the retry succeeds: two requests, one trace.
-  bookingStub.close();
-  bookingStub = await startBookingStub([{ status: 503 }, { status: 200 }]);
-  server.close();
-  const paymentRepository = new InMemoryPaymentRepository();
-  const app = buildApp({
-    paymentRepository,
-    paymentProvider: new FakePaymentProvider(),
-    idempotencyStore: new InMemoryIdempotencyStore(),
-    processedEventStore: new InMemoryProcessedEventStore(),
-    webhookAdapter: new StripeWebhookAdapter({ webhookSecret: WEBHOOK_SECRET }),
-    bookingNotifier: new HttpBookingNotifier({
-      notifyUrl: bookingStub.baseUrl,
-      serviceToken: null,
-      timeoutMs: 2000,
-    }),
-    jwtConfig: { secret: JWT_SECRET },
-  });
-  server = app.listen(0);
-  baseUrl = `http://localhost:${server.address().port}`;
-
-  const response = await request('/payments', {
-    method: 'POST',
-    body: { ...PAYMENT_BODY, paymentMethodToken: 'tok_decline' },
-    key: 'trace-notify',
-  });
-
-  assert.strictEqual(response.status, 422);
-  assert.strictEqual((await response.json()).status, 'FAILED');
-
-  // Both attempts carried the traceparent of the request that caused them.
-  assert.equal(bookingStub.received.length, 2);
-  for (const req of bookingStub.received) {
-    assert.match(req.headers.traceparent, new RegExp(`^00-${TRACE_ID}-[0-9a-f]{16}-01$`));
-  }
-
-  // Each attempt is its own client span, both children of the payment.create span.
-  // (The test's own fetch to the app is a third CLIENT span in the same trace,
-  // so the notify spans are picked out by their URL.)
-  await waitForSpan('payment.create');
-  const isNotifySpan = (s) =>
-    s.kind === api.SpanKind.CLIENT &&
-    s.spanContext().traceId === TRACE_ID &&
-    String(s.attributes['url.full'] ?? '').includes('/internal/payments/result');
-  await waitUntil(() => spans().filter(isNotifySpan).length >= 2);
-  const domainSpan = spanNamed('payment.create');
-  const notifySpans = spans().filter(isNotifySpan);
-  assert.equal(notifySpans.length, 2);
-  assert.ok(new Set(notifySpans.map((s) => s.spanContext().spanId)).size === 2);
-  for (const span of notifySpans) {
-    assert.equal(span.parentSpanContext?.spanId, domainSpan.spanContext().spanId);
-  }
-});
-
-test('a webhook starts a root trace and its fire-and-forget notify keeps that trace', async () => {
+test('a webhook continues the caller trace in its webhook.handle span', async () => {
   // A PENDING payment in the app's own repository, which the webhook can resolve.
   const createPayment = new CreatePaymentUseCase({
     paymentRepository,
@@ -340,16 +248,4 @@ test('a webhook starts a root trace and its fire-and-forget notify keeps that tr
   assert.strictEqual(webhookSpan.attributes['stripe.event_id'], 'evt_trace_1');
   assert.strictEqual(webhookSpan.attributes['stripe.event_type'], 'payment_intent.payment_failed');
   assert.strictEqual(webhookSpan.attributes['webhook.outcome'], 'applied');
-
-  // The notify is fire-and-forget: it happens after the webhook response, but it
-  // still carries the webhook trace. Poll briefly for it to arrive.
-  const deadline = Date.now() + 2000;
-  while (bookingStub.received.length === 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.equal(bookingStub.received.length, 1);
-  assert.match(
-    bookingStub.received[0].headers.traceparent,
-    new RegExp(`^00-${TRACE_ID}-[0-9a-f]{16}-01$`),
-  );
 });

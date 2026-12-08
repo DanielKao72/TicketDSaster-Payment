@@ -2,7 +2,6 @@ const { Payment } = require('../domain/Payment');
 const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const { PaymentAlreadyExistsError, ProviderUnavailableError } = require('../domain/DomainErrors');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
 // Creates the Payment of a Session and asks the provider to authorize it. A declined
 // authorization is not an error: the payment is persisted as FAILED.
@@ -25,24 +24,23 @@ const NOOP_METRICS = {
 class CreatePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
-  #bookingNotifier;
   #paymentMetrics;
 
-  constructor({
-    paymentRepository,
-    paymentProvider,
-    bookingNotifier,
-    paymentMetrics = NOOP_METRICS,
-  }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
-    this.#bookingNotifier = bookingNotifier;
     this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, sessionId, amount, currency, paymentMethodToken, idempotencyKey }) {
     const existing = await this.#paymentRepository.findBySessionId(sessionId);
-    if (existing && existing.status !== PaymentStatus.FAILED) {
+    // FAILED and VOID payments are closed: a new payment for the Session may start
+    // (a VOID token never authorizes again, so it must not block the Session).
+    if (
+      existing &&
+      existing.status !== PaymentStatus.FAILED &&
+      existing.status !== PaymentStatus.VOID
+    ) {
       this.#paymentMetrics.paymentSessionConflict();
       throw new PaymentAlreadyExistsError(sessionId);
     }
@@ -100,10 +98,6 @@ class CreatePaymentUseCase {
     if (providerResult.status === PaymentStatus.FAILED) {
       this.#paymentMetrics.paymentDeclined({ reason: providerResult.declineReason });
     }
-
-    // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
-    // A notification failure is logged only: it must never change this response.
-    await notifyBookingSafely(this.#bookingNotifier, saved, 'CreatePaymentUseCase');
 
     return saved;
   }

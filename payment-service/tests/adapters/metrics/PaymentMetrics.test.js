@@ -19,7 +19,6 @@ const {
   InMemoryProcessedEventStore,
 } = require('../../../src/adapters/repositories/InMemoryProcessedEventStore');
 const { FakePaymentProvider } = require('../../../src/adapters/providers/FakePaymentProvider');
-const { NoopBookingNotifier } = require('../../../src/adapters/notifiers/NoopBookingNotifier');
 const { PaymentStatus } = require('../../../src/core/domain/PaymentStatus');
 
 function createFakeMetrics() {
@@ -56,19 +55,16 @@ test('Use cases emit expected PaymentMetrics calls for create, capture, refund, 
   const paymentRepository = new InMemoryPaymentRepository();
   const processedEventStore = new InMemoryProcessedEventStore();
   const paymentProvider = new FakePaymentProvider();
-  const bookingNotifier = new NoopBookingNotifier();
   const paymentMetrics = createFakeMetrics();
 
   const createPayment = new CreatePaymentUseCase({
     paymentRepository,
     paymentProvider,
-    bookingNotifier,
     paymentMetrics,
   });
   const capturePayment = new CapturePaymentUseCase({
     paymentRepository,
     paymentProvider,
-    bookingNotifier,
     paymentMetrics,
   });
   const refundPayment = new RefundPaymentUseCase({
@@ -79,7 +75,6 @@ test('Use cases emit expected PaymentMetrics calls for create, capture, refund, 
   const handleWebhook = new HandleProviderWebhookUseCase({
     paymentRepository,
     processedEventStore,
-    bookingNotifier,
     paymentMetrics,
   });
 
@@ -149,7 +144,6 @@ test('Use cases emit paymentDeclined on FAILED and do not double count on duplic
   const createPayment = new CreatePaymentUseCase({
     paymentRepository,
     paymentProvider: decliningProvider,
-    bookingNotifier: new NoopBookingNotifier(),
     paymentMetrics,
   });
 
@@ -171,7 +165,6 @@ test('Use cases emit paymentDeclined on FAILED and do not double count on duplic
   const handleWebhook = new HandleProviderWebhookUseCase({
     paymentRepository,
     processedEventStore,
-    bookingNotifier: new NoopBookingNotifier(),
     paymentMetrics,
   });
 
@@ -192,7 +185,7 @@ test('Use cases emit paymentDeclined on FAILED and do not double count on duplic
   assert.equal(paymentMetrics.calls.filter((c) => c.method === 'paymentTransitioned').length, 1);
 });
 
-test('Adapters record retry, circuit breaker, and notifier metrics', async () => {
+test('Adapters record retry and circuit breaker metrics, voidAuthorization included', async () => {
   const {
     MeterProvider,
     InMemoryMetricExporter,
@@ -222,6 +215,7 @@ test('Adapters record retry, circuit breaker, and notifier metrics', async () =>
     },
     capture: async () => ({ status: PaymentStatus.CAPTURED, providerReference: 'pi_ok' }),
     refund: async () => ({ status: PaymentStatus.REFUNDED, providerReference: 're_ok' }),
+    voidAuthorization: async () => ({ status: PaymentStatus.VOID, providerReference: 'pi_ok' }),
     verifyWebhookSignature: () => true,
   };
 
@@ -232,6 +226,11 @@ test('Adapters record retry, circuit breaker, and notifier metrics', async () =>
     meter,
   });
   await retrying.authorize({ paymentId: 'p1', amount: 100, currency: 'MXN' });
+  // voidAuthorization (POST /init releasing a hold) goes through the same instrumentation.
+  assert.deepEqual(await retrying.voidAuthorization({ paymentId: 'p1' }), {
+    status: PaymentStatus.VOID,
+    providerReference: 'pi_ok',
+  });
 
   const alwaysFail = {
     authorize: async () => {
@@ -239,6 +238,9 @@ test('Adapters record retry, circuit breaker, and notifier metrics', async () =>
     },
     capture: async () => {},
     refund: async () => {},
+    voidAuthorization: async () => {
+      throw new ProviderUnavailableError('down');
+    },
     verifyWebhookSignature: () => true,
   };
   const breaker = new CircuitBreakerPaymentProvider({
@@ -249,6 +251,7 @@ test('Adapters record retry, circuit breaker, and notifier metrics', async () =>
   });
   await assert.rejects(() => breaker.authorize({}), ProviderUnavailableError);
   await assert.rejects(() => breaker.authorize({}), CircuitOpenError);
+  await assert.rejects(() => breaker.voidAuthorization({}), CircuitOpenError);
 
   await reader.forceFlush();
   const metricNames = exporter
@@ -259,6 +262,12 @@ test('Adapters record retry, circuit breaker, and notifier metrics', async () =>
   assert.ok(metricNames.includes('payment_provider_retries_total'));
   assert.ok(metricNames.includes('payment_provider_circuit_state'));
   assert.ok(metricNames.includes('payment_provider_circuit_rejections_total'));
+  const operations = exporter
+    .getMetrics()
+    .flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics))
+    .filter((m) => m.descriptor.name === 'payment_provider_request_duration_seconds')
+    .flatMap((m) => m.dataPoints.map((dp) => dp.attributes.operation));
+  assert.ok(operations.includes('voidAuthorization'));
 
   await meterProvider.shutdown();
 });
