@@ -4,6 +4,8 @@ const { PaymentStatus } = require('../../core/domain/PaymentStatus');
 const { PaymentAlreadyExistsError } = require('../../core/domain/DomainErrors');
 const { PaymentRepository } = require('../../ports/outbound/PaymentRepository');
 
+const INACTIVE_STATUSES = new Set([PaymentStatus.FAILED, PaymentStatus.VOID]);
+
 // In-memory Payment Store for tests and for running the service without Postgres
 // (PAYMENT_STORE=memory). Data is lost on restart.
 class InMemoryPaymentRepository extends PaymentRepository {
@@ -16,13 +18,12 @@ class InMemoryPaymentRepository extends PaymentRepository {
     const snapshot = payment.toSnapshot();
     const previous = this.#snapshots.get(snapshot.id);
 
-    if (snapshot.status !== PaymentStatus.FAILED && snapshot.status !== PaymentStatus.VOID) {
+    if (!INACTIVE_STATUSES.has(snapshot.status)) {
       const active = [...this.#snapshots.values()].some(
         (s) =>
           s.id !== snapshot.id &&
           s.sessionId === snapshot.sessionId &&
-          s.status !== PaymentStatus.FAILED &&
-          s.status !== PaymentStatus.VOID,
+          !INACTIVE_STATUSES.has(s.status),
       );
       if (active) throw new PaymentAlreadyExistsError(snapshot.sessionId);
     }

@@ -15,7 +15,7 @@ const DECLINE_CARD_NUMBER = '4000000000000002';
  * In-memory provider for local development and tests.
  *
  * It mimics a real provider with its own vocabulary (`requires_capture`,
- * `succeeded`, `declined`), which `#toProviderResult` translates into the
+ * `succeeded`, `canceled`, `declined`), which `#toProviderResult` translates into the
  * domain's ProviderResult. Those statuses never leave this file.
  */
 class FakePaymentProvider extends PaymentProvider {
@@ -55,6 +55,12 @@ class FakePaymentProvider extends PaymentProvider {
     );
   }
 
+  async voidAuthorization({ providerReference, idempotencyKey }) {
+    return this.#once(idempotencyKey, () =>
+      this.#toProviderResult('charge', 'canceled', providerReference),
+    );
+  }
+
   verifyWebhookSignature(rawBody, signature) {
     const expected = crypto.createHmac('sha256', this.#webhookSecret).update(rawBody).digest('hex');
     const received = Buffer.from(String(signature ?? ''));
@@ -84,6 +90,9 @@ class FakePaymentProvider extends PaymentProvider {
     }
     if (chargeStatus === 'requires_capture') {
       return { status: 'AUTHORIZED', providerReference };
+    }
+    if (chargeStatus === 'canceled') {
+      return { status: 'VOID', providerReference };
     }
     if (chargeStatus === 'succeeded') {
       return { status: operation === 'refund' ? 'REFUNDED' : 'CAPTURED', providerReference };

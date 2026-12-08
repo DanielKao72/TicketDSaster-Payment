@@ -25,7 +25,7 @@ class CountingProvider extends PaymentProvider {
     super();
     this.inner = new FakePaymentProvider();
     this.overrides = overrides;
-    this.calls = { authorize: 0, capture: 0, refund: 0 };
+    this.calls = { authorize: 0, capture: 0, refund: 0, voidAuthorization: 0 };
   }
 
   async authorize(request) {
@@ -38,6 +38,10 @@ class CountingProvider extends PaymentProvider {
 
   async refund(request) {
     return this.#call('refund', request);
+  }
+
+  async voidAuthorization(request) {
+    return this.#call('voidAuthorization', request);
   }
 
   verifyWebhookSignature(rawBody, signature) {

@@ -483,6 +483,138 @@
         }
       }
     },
+    "/init": {
+      "post": {
+        "summary": "Issue the payment token of a purchase session",
+        "description": "Called by Booking when a purchase session starts, forwarding the buyer's JWT. The token (`pay_tok_<paymentId>`) belongs to that buyer and is what the Front authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds while the token is not VOID (200 with the same token). If the seats changed or the token is VOID, the previous payment is voided and a new token is issued (201); an authorized previous payment has its hold released at the provider first (502 if the provider cannot). A captured or refunded payment cannot be replaced (409).\n",
+        "tags": [
+          "Payments"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "purchaseId",
+                  "expiresAt",
+                  "eventSeatIds",
+                  "amount",
+                  "currency"
+                ],
+                "properties": {
+                  "purchaseId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expiresAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "eventSeatIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "amount": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 150000
+                  },
+                  "currency": {
+                    "type": "string",
+                    "example": "MXN"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing non-VOID token returned (idempotent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New payment token created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "Not a Fan, or the purchase session belongs to another buyer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current payment is captured or refunded, or Idempotency-Key conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Service health check",
@@ -575,6 +707,7 @@
           "status": {
             "type": "string",
             "enum": [
+              "INITIALIZED",
               "PENDING",
               "AUTHORIZED",
               "CAPTURED",
@@ -629,7 +762,7 @@
         "properties": {
           "token": {
             "type": "string",
-            "description": "The payment token (`pay_tok_<paymentId>`); a bare payment id is accepted too",
+            "description": "The payment token from POST /init (`pay_tok_<paymentId>`); a bare payment id is accepted too",
             "example": "pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21"
           },
           "cardDetails": {

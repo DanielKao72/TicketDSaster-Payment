@@ -3,6 +3,8 @@ const TransactionType = Object.freeze({
   CHARGE: 'CHARGE',
   CAPTURE: 'CAPTURE',
   REFUND: 'REFUND',
+  // The provider released an authorization hold without capturing it.
+  VOID: 'VOID',
 });
 
 const TransactionStatus = Object.freeze({
