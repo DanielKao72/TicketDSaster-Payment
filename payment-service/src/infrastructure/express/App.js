@@ -13,6 +13,7 @@ const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseC
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
+const pinoHttp = require('pino-http');
 const { AuthorizePaymentUseCase } = require('../../core/use-cases/AuthorizePaymentUseCase');
 const { InitPaymentUseCase } = require('../../core/use-cases/InitPaymentUseCase');
 const {
@@ -31,6 +32,8 @@ function buildApp({
   webhookAdapter,
   // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
   authorizeOptions = {},
+  // pino instance for the request logs (src/index.js). Without it (tests) no request is logged.
+  pinoLogger = null,
 } = {}) {
   const app = express();
 
@@ -39,6 +42,36 @@ function buildApp({
   // Every response carries the trace id (traceresponse / X-Trace-Id). It runs
   // first so error responses get the headers too.
   app.use(traceResponse);
+
+  if (pinoLogger) {
+    app.use(
+      pinoHttp({
+        logger: pinoLogger,
+        autoLogging: {
+          ignore: (req) => req.method === 'GET' && req.url === '/health',
+        },
+        customAttributeKeys: {
+          responseTime: 'duration_ms',
+        },
+        serializers: {
+          req: (req) => ({
+            method: req.method,
+            headers: req.headers,
+          }),
+          res: (res) => ({
+            status: res.statusCode,
+          }),
+        },
+        customProps: (req, res) => ({
+          method: req.method,
+          route: req.route ? `${req.baseUrl || ''}${req.route.path}` : 'unmatched',
+          status: res.statusCode,
+          user_id: req.user?.id ?? null,
+          idempotent_replayed: res.getHeader('Idempotent-Replayed') === 'true',
+        }),
+      }),
+    );
+  }
 
   const meter = api.metrics.getMeter('payment-service.http');
   const rateLimitCounter = meter.createCounter('payment_rate_limit_exceeded_total', {

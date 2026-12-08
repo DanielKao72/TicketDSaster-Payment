@@ -27,6 +27,8 @@ const { InMemoryIdempotencyStore } = require('./adapters/repositories/InMemoryId
 const {
   InMemoryProcessedEventStore,
 } = require('./adapters/repositories/InMemoryProcessedEventStore');
+const { createPinoLogger } = require('./infrastructure/logging/Logger');
+const { PinoLogger } = require('./adapters/logging/PinoLogger');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -70,6 +72,22 @@ function buildPaymentProvider() {
   throw new Error(`PAYMENT_PROVIDER must be 'fake' or 'stripe', got '${config.paymentProvider}'`);
 }
 
+const pinoLogger = createPinoLogger({
+  level: config.logLevel,
+  appEnv: config.appEnv,
+});
+const logger = new PinoLogger(pinoLogger);
+
+process.on('uncaughtException', (err) => {
+  logger.fatal({ err }, 'uncaught exception');
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.fatal({ err: reason }, 'unhandled rejection');
+  process.exit(1);
+});
+
 // Fail fast: refuse to start without the settings the service needs (JWT, store, provider).
 config.validateConfig();
 
@@ -88,12 +106,17 @@ const app = buildApp({
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
   authorizeOptions: config.authorize,
+  pinoLogger,
 });
 
 const server = app.listen(config.port, () => {
-  console.log(
-    `Payment Service listening on port ${config.port} ` +
-      `(payment store: ${config.paymentStore}, provider: ${config.paymentProvider})`,
+  logger.info(
+    {
+      port: config.port,
+      paymentStore: config.paymentStore,
+      paymentProvider: config.paymentProvider,
+    },
+    'payment service listening',
   );
 });
 

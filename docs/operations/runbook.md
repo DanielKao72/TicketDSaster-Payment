@@ -148,3 +148,23 @@ WHERE p.id = '<paymentId>';
    `transactions` for the failed CHARGE rows: only a provider decline counts; a
    provider outage (502) never counts, and a network retry with the same
    `Idempotency-Key` replays the original answer without counting again.
+
+## 8. Structured Logs (Grafana / Loki)
+
+The payment service writes single-line JSON logs to `stdout` (collected by Grafana Alloy into Loki). Sensitive headers (`Authorization`, `Stripe-Signature`, `Cookie`, `Idempotency-Key`) and request/response bodies are redacted and never logged.
+
+### Common LogQL queries
+
+Find all error logs for the service:
+
+```logql
+{container="ninjava.payment-service"} | level="error"
+```
+
+Find all logs related to a specific payment:
+
+```logql
+{container="ninjava.payment-service"} | json | paymentId="<payment-uuid>"
+```
+
+Correlate a log line with its distributed trace in Tempo using the `trace_id` field attached to each JSON log entry.
