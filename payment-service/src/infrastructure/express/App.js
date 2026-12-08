@@ -1,6 +1,7 @@
 const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const api = require('@opentelemetry/api');
 const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
@@ -38,6 +39,11 @@ function buildApp({
   // first so error responses get the headers too.
   app.use(traceResponse);
 
+  const meter = api.metrics.getMeter('payment-service.http');
+  const rateLimitCounter = meter.createCounter('payment_rate_limit_exceeded_total', {
+    description: 'Total requests rejected with 429 by express-rate-limit on /payments',
+  });
+
   // Only the payment endpoints are rate limited: /health is polled by the orchestrator
   // and provider webhooks must never be dropped. src/index.js passes config.rateLimit.
   const limiter = rateLimit({
@@ -47,6 +53,10 @@ function buildApp({
     legacyHeaders: false,
     message: {
       error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests, please try again later.' },
+    },
+    handler: (req, res, next, options) => {
+      rateLimitCounter.add(1, { route: '/payments' });
+      res.status(options.statusCode).send(options.message);
     },
     ...rateLimitOptions,
   });

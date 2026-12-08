@@ -9,6 +9,11 @@ const assert = require('node:assert/strict');
 process.env.OTEL_SDK_DISABLED = 'true';
 
 const { InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace');
+const {
+  InMemoryMetricExporter,
+  PeriodicExportingMetricReader,
+  AggregationTemporality,
+} = require('@opentelemetry/sdk-metrics');
 const api = require('@opentelemetry/api');
 const {
   initTelemetry,
@@ -57,4 +62,34 @@ test('initTelemetry() with an in-memory exporter records spans and shuts down cl
   // shutdown() resolves and stops the exporter (InMemorySpanExporter also drops
   // its stored spans on shutdown, so there is nothing left to count here).
   assert.equal(exporter.getFinishedSpans().length, 0);
+});
+
+test('initTelemetry() with an in-memory metricReader exports metrics and shuts down cleanly', async () => {
+  const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const metricReader = new PeriodicExportingMetricReader({
+    exporter: metricExporter,
+    exportIntervalMillis: 60000,
+  });
+
+  const sdk = initTelemetry({
+    spanExporter: new InMemorySpanExporter(),
+    metricReader,
+  });
+  assert.ok(sdk);
+
+  const meter = api.metrics.getMeter('telemetry-metric-test');
+  const counter = meter.createCounter('test_requests_total');
+  counter.add(1, { route: '/payments' });
+
+  await metricReader.forceFlush();
+
+  const metrics = metricExporter.getMetrics();
+  assert.ok(metrics.length > 0);
+  const scopeMetrics = metrics[0].scopeMetrics.find(
+    (s) => s.scope.name === 'telemetry-metric-test',
+  );
+  assert.ok(scopeMetrics);
+  assert.equal(scopeMetrics.metrics[0].descriptor.name, 'test_requests_total');
+
+  await shutdownTelemetry();
 });

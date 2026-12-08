@@ -14,10 +14,13 @@
 const api = require('@opentelemetry/api');
 const { NodeSDK } = require('@opentelemetry/sdk-node');
 const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-proto');
+const { OTLPMetricExporter } = require('@opentelemetry/exporter-metrics-otlp-proto');
+const { PeriodicExportingMetricReader, AggregationType } = require('@opentelemetry/sdk-metrics');
 const { HttpInstrumentation } = require('@opentelemetry/instrumentation-http');
 const { ExpressInstrumentation } = require('@opentelemetry/instrumentation-express');
 const { PgInstrumentation } = require('@opentelemetry/instrumentation-pg');
 const { UndiciInstrumentation } = require('@opentelemetry/instrumentation-undici');
+const { RuntimeNodeInstrumentation } = require('@opentelemetry/instrumentation-runtime-node');
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } = require('@opentelemetry/semantic-conventions');
 const config = require('../config');
@@ -45,16 +48,25 @@ function buildInstrumentations() {
     new ExpressInstrumentation(),
     new UndiciInstrumentation(),
     new PgInstrumentation({ enhancedDatabaseReporting: false }),
+    new RuntimeNodeInstrumentation(),
   ];
 }
 
-// Starts the SDK and returns it, or null when tracing is disabled. Safe to call
-// more than once. Tests pass their own spanExporter (in-memory) or spanProcessors
-// (e.g. a SimpleSpanProcessor over an in-memory exporter) instead of the OTLP
-// exporter so no export is ever attempted.
-function initTelemetry({ spanExporter, spanProcessors } = {}) {
+const HTTP_DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+
+// Starts the SDK and returns it, or null when telemetry is disabled. Safe to call
+// more than once. Tests pass their own spanExporter / spanProcessors / metricReader
+// instead of the OTLP exporters so no export is ever attempted.
+function initTelemetry({ spanExporter, spanProcessors, metricReader } = {}) {
   if (sdk) return sdk;
-  if (!spanExporter && !spanProcessors && !telemetryEnabled()) return null;
+  if (!spanExporter && !spanProcessors && !metricReader && !telemetryEnabled()) return null;
+
+  const resolvedMetricReader =
+    metricReader ??
+    new PeriodicExportingMetricReader({
+      exporter: new OTLPMetricExporter(),
+      exportIntervalMillis: 15000,
+    });
 
   sdk = new NodeSDK({
     resource: resourceFromAttributes({
@@ -67,6 +79,16 @@ function initTelemetry({ spanExporter, spanProcessors } = {}) {
     ...(spanProcessors
       ? { spanProcessors }
       : { traceExporter: spanExporter ?? new OTLPTraceExporter() }),
+    metricReaders: [resolvedMetricReader],
+    views: [
+      {
+        instrumentName: 'http.server.request.duration',
+        aggregation: {
+          type: AggregationType.EXPLICIT_BUCKET_HISTOGRAM,
+          options: { boundaries: HTTP_DURATION_BUCKETS },
+        },
+      },
+    ],
     instrumentations: buildInstrumentations(),
   });
   sdk.start();
@@ -79,6 +101,7 @@ async function shutdownTelemetry() {
   const toShutdown = sdk;
   sdk = null;
   await toShutdown.shutdown();
+  api.metrics.disable();
 }
 
 function getActiveSpanContext() {
