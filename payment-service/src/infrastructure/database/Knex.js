@@ -1,4 +1,5 @@
 const knex = require('knex');
+const api = require('@opentelemetry/api');
 
 // knex options for the service: the pool and the Postgres timeouts of each connection
 // come from config.database (per APP_ENV, overridable with DB_* variables).
@@ -42,9 +43,33 @@ function buildMigrationKnexConfig({ database }) {
   };
 }
 
-// Builds the knex instance; it does not connect until the first query.
+// Builds the knex instance and registers DB pool observable gauges.
+// It does not connect until the first query.
 function createKnex(config) {
-  return knex(buildKnexConfig(config));
+  const db = knex(buildKnexConfig(config));
+  const meter = api.metrics.getMeter('payment-service.database');
+  const pool = db.client?.pool;
+
+  if (pool) {
+    meter
+      .createObservableGauge('db.pool.used', { description: 'Active connections in use' })
+      .addCallback((obs) => obs.observe(pool.numUsed()));
+    meter
+      .createObservableGauge('db.pool.free', { description: 'Idle connections available' })
+      .addCallback((obs) => obs.observe(pool.numFree()));
+    meter
+      .createObservableGauge('db.pool.pending_acquires', {
+        description: 'Requests waiting for a connection',
+      })
+      .addCallback((obs) => obs.observe(pool.numPendingAcquires()));
+    meter
+      .createObservableGauge('db.pool.pending_creates', {
+        description: 'Connections currently being created',
+      })
+      .addCallback((obs) => obs.observe(pool.numPendingCreates()));
+  }
+
+  return db;
 }
 
 module.exports = { createKnex, buildKnexConfig, buildMigrationKnexConfig };
