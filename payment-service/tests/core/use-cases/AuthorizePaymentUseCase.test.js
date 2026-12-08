@@ -76,9 +76,8 @@ test('the token may be a bare payment id', async () => {
 });
 
 test('a declined card keeps the token: the payment stays FAILED and retryable', async () => {
-  const { createPayment, authorizePayment, bookingNotifier } = setupAuthorize();
+  const { createPayment, authorizePayment } = setupAuthorize();
   const payment = await declinedPayment(createPayment);
-  const notifiedBefore = bookingNotifier.calls.length;
 
   const result = await authorize(authorizePayment, payment, DECLINE_CARD, {
     idempotencyKey: 'authorize-decline-1',
@@ -88,9 +87,6 @@ test('a declined card keeps the token: the payment stays FAILED and retryable', 
   assert.strictEqual(result.payment.status, 'FAILED');
   assert.strictEqual(result.payment.authorizeAttempts, 1);
   assert.strictEqual(result.payment.declineReason, 'card_declined');
-  // A decline notifies Booking, like a decline through POST /payments.
-  assert.strictEqual(bookingNotifier.calls.length, notifiedBefore + 1);
-  assert.strictEqual(bookingNotifier.calls.at(-1).status, 'FAILED');
 
   // The same token authorizes with another card afterwards.
   const retried = await authorize(authorizePayment, payment, GOOD_CARD, {
@@ -100,7 +96,7 @@ test('a declined card keeps the token: the payment stays FAILED and retryable', 
 });
 
 test('the third decline in the window voids the token (429 path)', async () => {
-  const { createPayment, authorizePayment, paymentProvider, bookingNotifier } = setupAuthorize();
+  const { createPayment, authorizePayment, paymentProvider } = setupAuthorize();
   const payment = await declinedPayment(createPayment);
 
   const first = await authorize(authorizePayment, payment, DECLINE_CARD, {
@@ -109,7 +105,6 @@ test('the third decline in the window voids the token (429 path)', async () => {
   const second = await authorize(authorizePayment, payment, DECLINE_CARD, {
     idempotencyKey: 'authorize-void-2',
   });
-  const notifiedBefore = bookingNotifier.calls.length;
   const third = await authorize(authorizePayment, payment, DECLINE_CARD, {
     idempotencyKey: 'authorize-void-3',
   });
@@ -119,9 +114,6 @@ test('the third decline in the window voids the token (429 path)', async () => {
   assert.strictEqual(third.status, 'VOID');
   assert.strictEqual(third.payment.status, 'VOID');
   assert.strictEqual(third.payment.authorizeAttempts, 3);
-  // VOID is not in NOTIFY_STATUSES (Booking has not confirmed it): the voiding
-  // decline is not notified. Adding it is a follow-up with Booking.
-  assert.strictEqual(bookingNotifier.calls.length, notifiedBefore);
 
   // A VOID token no longer authorizes, and the provider is not called again.
   const callsBefore = paymentProvider.calls.authorize;

@@ -31,7 +31,7 @@ function telemetryEnabled() {
 
 // Only the instrumentations the service needs, not auto-instrumentations-node:
 // http (inbound requests and Stripe's outbound https), express (http.route),
-// undici (global fetch → Booking) and pg (knex). No request/response headers or
+// undici (outbound global fetch) and pg (knex). No request/response headers or
 // bodies are ever recorded as span attributes, and pg never records query
 // parameters, so no JWT, Stripe-Signature, payment token or SQL value can leak
 // into a span.

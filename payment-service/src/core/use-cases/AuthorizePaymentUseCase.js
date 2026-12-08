@@ -6,7 +6,6 @@ const {
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
 // The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`.
 // A bare payment id is accepted too, so the endpoint is usable before /init exists.
@@ -32,20 +31,12 @@ function resolvePaymentToken(token) {
 class AuthorizePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
-  #bookingNotifier;
   #maxAttempts;
   #windowMs;
 
-  constructor({
-    paymentRepository,
-    paymentProvider,
-    bookingNotifier,
-    maxAttempts = 3,
-    windowMs = 10 * 60 * 1000,
-  }) {
+  constructor({ paymentRepository, paymentProvider, maxAttempts = 3, windowMs = 10 * 60 * 1000 }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
-    this.#bookingNotifier = bookingNotifier;
     this.#maxAttempts = maxAttempts;
     this.#windowMs = windowMs;
   }
@@ -109,10 +100,6 @@ class AuthorizePaymentUseCase {
 
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
-
-    // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
-    // A notification failure is logged only: it must never change this response.
-    await notifyBookingSafely(this.#bookingNotifier, saved, 'AuthorizePaymentUseCase');
 
     if (saved.status === PaymentStatus.VOID) return { payment: saved, status: 'VOID' };
     if (saved.status === PaymentStatus.FAILED) return { payment: saved, status: 'DECLINED' };
