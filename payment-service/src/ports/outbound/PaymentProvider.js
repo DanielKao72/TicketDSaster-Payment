@@ -6,7 +6,8 @@ const { NotImplementedError, ensurePortImplementation } = require('../Port');
 // provider-specific may cross this boundary.
 //
 // ProviderResult: { status, providerReference, declineReason?, nextAction? }
-//   status: 'AUTHORIZED' | 'CAPTURED' | 'REFUNDED' | 'FAILED' | 'PENDING'
+//   status: 'AUTHORIZED' | 'CAPTURED' | 'REFUNDED' | 'VOID' | 'FAILED' | 'PENDING'
+//           (VOID: the authorization hold was released without capturing)
 //           (PENDING means the result arrives later by webhook)
 //   declineReason: only when status is FAILED
 //   nextAction: only when status is PENDING and the customer must act first
@@ -34,6 +35,13 @@ class PaymentProvider {
   // ({ paymentId, providerReference, amount, idempotencyKey }) => ProviderResult
   async refund(request) {
     throw new NotImplementedError('PaymentProvider.refund');
+  }
+
+  // Releases an authorization hold without capturing it (POST /init replaced an
+  // AUTHORIZED token). providerReference is the authorized charge (payment.chargeReference).
+  // ({ paymentId, providerReference, idempotencyKey }) => ProviderResult
+  async voidAuthorization(request) {
+    throw new NotImplementedError('PaymentProvider.voidAuthorization');
   }
 
   // (rawBody: string | Buffer, signature: string) => boolean

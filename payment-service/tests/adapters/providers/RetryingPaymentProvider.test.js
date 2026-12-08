@@ -25,6 +25,7 @@ class ScriptedProvider extends PaymentProvider {
 
   async capture() {}
   async refund() {}
+  async voidAuthorization() {}
   verifyWebhookSignature() {
     return true;
   }

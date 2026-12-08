@@ -6,11 +6,16 @@ const {
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
-// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`.
-// A bare payment id is accepted too, so the endpoint is usable before /init exists.
+// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`,
+// as POST /init issues it. A bare payment id is accepted too, for payments created
+// through POST /payments.
 const TOKEN_PREFIX = 'pay_tok_';
+const AUTHORIZABLE_STATUSES = new Set([
+  PaymentStatus.INITIALIZED,
+  PaymentStatus.PENDING,
+  PaymentStatus.FAILED,
+]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolvePaymentToken(token) {
@@ -32,20 +37,12 @@ function resolvePaymentToken(token) {
 class AuthorizePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
-  #bookingNotifier;
   #maxAttempts;
   #windowMs;
 
-  constructor({
-    paymentRepository,
-    paymentProvider,
-    bookingNotifier,
-    maxAttempts = 3,
-    windowMs = 10 * 60 * 1000,
-  }) {
+  constructor({ paymentRepository, paymentProvider, maxAttempts = 3, windowMs = 10 * 60 * 1000 }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
-    this.#bookingNotifier = bookingNotifier;
     this.#maxAttempts = maxAttempts;
     this.#windowMs = windowMs;
   }
@@ -62,7 +59,9 @@ class AuthorizePaymentUseCase {
     if (payment.status === PaymentStatus.VOID) {
       return { payment, status: 'VOID' };
     }
-    if (payment.status !== PaymentStatus.PENDING && payment.status !== PaymentStatus.FAILED) {
+    // INITIALIZED (a fresh /init token), PENDING (POST /payments) and FAILED (a
+    // declined attempt, still retryable) can be authorized.
+    if (!AUTHORIZABLE_STATUSES.has(payment.status)) {
       throw new InvalidPaymentTransitionError(payment.status, PaymentStatus.AUTHORIZED);
     }
 
@@ -109,10 +108,6 @@ class AuthorizePaymentUseCase {
 
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
-
-    // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
-    // A notification failure is logged only: it must never change this response.
-    await notifyBookingSafely(this.#bookingNotifier, saved, 'AuthorizePaymentUseCase');
 
     if (saved.status === PaymentStatus.VOID) return { payment: saved, status: 'VOID' };
     if (saved.status === PaymentStatus.FAILED) return { payment: saved, status: 'DECLINED' };

@@ -20,6 +20,18 @@ const createPaymentBody = z
 
 const sessionQuery = z.object({ sessionId: z.string().uuid() });
 
+// POST /init body: the purchase session (Booking's purchaseId, used as the Session
+// id), the seats it covers, when it expires and what the buyer will be charged.
+const initPaymentBody = z
+  .object({
+    purchaseId: z.string().uuid(),
+    expiresAt: z.string().datetime({ offset: true }),
+    eventSeatIds: z.array(z.string().min(1)).min(1),
+    amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    currency: z.string().regex(/^[A-Z]{3}$/, 'must be an ISO 4217 code (e.g. MXN)'),
+  })
+  .strict();
+
 // PATCH /authorize body (issue #38, booking-payment-expectations.yml): the payment
 // token and the buyer's card. The card fields are Payment's to define (#63); only
 // the shape is validated here — the raw number/expiry/cvv are serialized into a
@@ -78,7 +90,7 @@ const authorizePaymentBody = z
  *         currency: { type: string, example: MXN }
  *         status:
  *           type: string
- *           enum: [PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, VOID]
+ *           enum: [INITIALIZED, PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, VOID]
  *         declineReason:
  *           type: string
  *           description: Only when the provider declined the last operation
@@ -107,7 +119,7 @@ const authorizePaymentBody = z
  *       properties:
  *         token:
  *           type: string
- *           description: The payment token (`pay_tok_<paymentId>`); a bare payment id is accepted too
+ *           description: The payment token from POST /init (`pay_tok_<paymentId>`); a bare payment id is accepted too
  *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
  *         cardDetails:
  *           type: object
@@ -412,6 +424,82 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
     validate({ params: paymentIdParams }),
     once,
     asyncHandler(paymentController.refund),
+  );
+
+  /**
+   * @openapi
+   * /init:
+   *   post:
+   *     summary: Issue the payment token of a purchase session
+   *     description: >
+   *       Called by Booking when a purchase session starts, forwarding the buyer's JWT.
+   *       The token (`pay_tok_<paymentId>`) belongs to that buyer and is what the Front
+   *       authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds
+   *       while the token is not VOID (200 with the same token). If the seats changed or
+   *       the token is VOID, the previous payment is voided and a new token is issued
+   *       (201); an authorized previous payment has its hold released at the provider
+   *       first (502 if the provider cannot). A captured or refunded payment cannot be
+   *       replaced (409).
+   *     tags: [Payments]
+   *     security: [{ bearerAuth: [] }]
+   *     parameters:
+   *       - $ref: '#/components/parameters/IdempotencyKey'
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             additionalProperties: false
+   *             required: [purchaseId, expiresAt, eventSeatIds, amount, currency]
+   *             properties:
+   *               purchaseId: { type: string, format: uuid }
+   *               expiresAt: { type: string, format: date-time }
+   *               eventSeatIds:
+   *                 type: array
+   *                 minItems: 1
+   *                 items: { type: string }
+   *               amount: { type: integer, minimum: 1, example: 150000 }
+   *               currency: { type: string, example: MXN }
+   *     responses:
+   *       200:
+   *         description: Existing non-VOID token returned (idempotent)
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 token: { type: string }
+   *                 expiresAt: { type: string, format: date-time }
+   *       201:
+   *         description: New payment token created
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 token: { type: string }
+   *                 expiresAt: { type: string, format: date-time }
+   *       400: { $ref: '#/components/responses/Error' }
+   *       401: { $ref: '#/components/responses/Error' }
+   *       403:
+   *         description: Not a Fan, or the purchase session belongs to another buyer
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       409:
+   *         description: The current payment is captured or refunded, or Idempotency-Key conflict
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       502: { $ref: '#/components/responses/Error' }
+   */
+  router.post(
+    '/init',
+    ...fanOnly,
+    validate({ body: initPaymentBody }),
+    once,
+    asyncHandler(paymentController.init),
   );
 
   return router;

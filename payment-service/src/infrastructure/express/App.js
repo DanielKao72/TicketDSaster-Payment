@@ -1,6 +1,7 @@
 const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const api = require('@opentelemetry/api');
 const healthRoutes = require('./routes/HealthRoutes');
 const { buildPaymentRoutes } = require('./routes/PaymentRoutes');
 const { buildWebhookRoutes } = require('./routes/WebhookRoutes');
@@ -8,14 +9,13 @@ const { errorHandler } = require('./middlewares/ErrorHandler');
 const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
-const { NoopBookingNotifier } = require('../../adapters/notifiers/NoopBookingNotifier');
 const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseCase');
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
 const pinoHttp = require('pino-http');
-const { NoopLogger } = require('../../adapters/logging/NoopLogger');
 const { AuthorizePaymentUseCase } = require('../../core/use-cases/AuthorizePaymentUseCase');
+const { InitPaymentUseCase } = require('../../core/use-cases/InitPaymentUseCase');
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
@@ -32,9 +32,7 @@ function buildApp({
   webhookAdapter,
   // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
   authorizeOptions = {},
-  // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
-  bookingNotifier = new NoopBookingNotifier(),
-  logger = new NoopLogger(),
+  // pino instance for the request logs (src/index.js). Without it (tests) no request is logged.
   pinoLogger = null,
 } = {}) {
   const app = express();
@@ -75,6 +73,11 @@ function buildApp({
     );
   }
 
+  const meter = api.metrics.getMeter('payment-service.http');
+  const rateLimitCounter = meter.createCounter('payment_rate_limit_exceeded_total', {
+    description: 'Total requests rejected with 429 by express-rate-limit on /payments',
+  });
+
   // Only the payment endpoints are rate limited: /health is polled by the orchestrator
   // and provider webhooks must never be dropped. src/index.js passes config.rateLimit.
   const limiter = rateLimit({
@@ -85,9 +88,14 @@ function buildApp({
     message: {
       error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests, please try again later.' },
     },
+    handler: (req, res, next, options) => {
+      rateLimitCounter.add(1, { route: '/payments' });
+      res.status(options.statusCode).send(options.message);
+    },
     ...rateLimitOptions,
   });
   app.use('/payments', limiter);
+  app.use('/init', limiter);
 
   // rawBody keeps the exact bytes the provider signed, for webhook signature checks.
   app.use(express.json({ limit: '100kb', verify: (req, res, buf) => (req.rawBody = buf) }));
@@ -95,7 +103,7 @@ function buildApp({
   app.use(healthRoutes);
 
   if (paymentRepository) {
-    const ports = { paymentRepository, paymentProvider, bookingNotifier, logger };
+    const ports = { paymentRepository, paymentProvider };
     const paymentController = new PaymentController({
       createPayment: new CreatePaymentUseCase(ports),
       getPayment: new GetPaymentUseCase(ports),
@@ -106,6 +114,7 @@ function buildApp({
         maxAttempts: authorizeOptions.maxAttempts,
         windowMs: authorizeOptions.windowMs,
       }),
+      initPayment: new InitPaymentUseCase(ports),
     });
     // Pass jwtConfig down to the routes
     app.use(buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }));
@@ -116,8 +125,6 @@ function buildApp({
       handleProviderWebhook: new HandleProviderWebhookUseCase({
         paymentRepository,
         processedEventStore,
-        bookingNotifier,
-        logger,
       }),
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));

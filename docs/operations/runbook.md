@@ -92,15 +92,15 @@ replay the original response.
 
 ## 6. Tracing a payment through the system (OpenTelemetry)
 
-Every request carries one trace from Traefik through this service to Stripe,
-Postgres and Booking, visible in Tempo (Grafana → Explore → Tempo).
+Every request carries one trace from Traefik through this service to Stripe
+and Postgres, visible in Tempo (Grafana → Explore → Tempo).
 
 1. Get the trace id from the caller: every response carries it in the
    `traceresponse` and `X-Trace-Id` headers, and every error body in
    `error.traceId`. Booking quotes it in bug reports.
 2. In Tempo, search by that trace id. A `POST /payments` trace reads:
    `traefik → payment-service (POST /payments, payment.create)` → `pg` spans →
-   `POST /v1/payment_intents` (Stripe) → Booking notify when the payment FAILs.
+   `POST /v1/payment_intents` (Stripe).
    Webhooks arrive without a parent and start their own root trace
    (`webhook.handle`, with `stripe.event_id` / `stripe.event_type`).
 3. `GET /health` creates no spans on purpose (the orchestrator polls it

@@ -1,5 +1,4 @@
 const { PaymentStatus, canTransition } = require('../domain/PaymentStatus');
-const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
 // FAILED, REFUNDED and VOID are terminal: a late webhook must never move a payment out of them.
 const TERMINAL_STATUSES = new Set([
@@ -15,19 +14,14 @@ const TERMINAL_STATUSES = new Set([
  * - The payment is resolved through the provider reference recorded in its transactions.
  * - Out-of-order events never roll back a terminal state nor apply an invalid
  *   transition: they are acknowledged (2xx) and ignored.
- * - When the transition is applied and the resulting status is in NOTIFY_STATUSES,
- *   Booking is notified fire-and-forget (a notification failure never causes Stripe to
- *   retry the webhook, which would re-process a deduplicated event and lose the notification).
  */
 class HandleProviderWebhookUseCase {
   #paymentRepository;
   #processedEventStore;
-  #bookingNotifier;
 
-  constructor({ paymentRepository, processedEventStore, bookingNotifier }) {
+  constructor({ paymentRepository, processedEventStore }) {
     this.#paymentRepository = paymentRepository;
     this.#processedEventStore = processedEventStore;
-    this.#bookingNotifier = bookingNotifier;
   }
 
   async execute({ eventId, type, providerReference, status, declineReason }) {
@@ -65,13 +59,6 @@ class HandleProviderWebhookUseCase {
     }
 
     const saved = await this.#paymentRepository.save(payment);
-
-    // Notify Booking only when the transition was actually applied and the new status
-    // is in NOTIFY_STATUSES. Never notify for duplicates or ignored events.
-    // Deliberately not awaited: the Stripe webhook must answer fast, and a notification
-    // failure must never make Stripe retry an event that dedupe would then ignore.
-    notifyBookingSafely(this.#bookingNotifier, saved, 'HandleProviderWebhookUseCase');
-
     return { outcome: 'applied', payment: saved };
   }
 }

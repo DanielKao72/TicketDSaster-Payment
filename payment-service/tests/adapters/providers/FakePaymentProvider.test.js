@@ -95,6 +95,17 @@ test('capture and refund return CAPTURED and REFUNDED', async () => {
   assert.strictEqual(refunded.status, 'REFUNDED');
 });
 
+test('voidAuthorization releases the hold: VOID with the same reference, once per key', async () => {
+  const provider = new FakePaymentProvider();
+  const request = { paymentId: 'p1', providerReference: 'ch_1', idempotencyKey: 'void-p1' };
+
+  const first = await provider.voidAuthorization(request);
+  const retry = await provider.voidAuthorization(request);
+
+  assert.deepStrictEqual(first, { status: 'VOID', providerReference: 'ch_1' });
+  assert.strictEqual(retry, first);
+});
+
 test('verifyWebhookSignature accepts only the HMAC of the body', () => {
   const provider = new FakePaymentProvider({ webhookSecret: 'secret' });
   const body = '{"event":"charge.succeeded"}';

@@ -148,12 +148,6 @@ const config = {
     maxAttempts: readInteger('AUTHORIZE_MAX_ATTEMPTS', 3, { min: 1 }),
     windowMs: readInteger('AUTHORIZE_WINDOW_MS', 10 * 60 * 1000, { min: 1 }),
   },
-  // PROVISIONAL: pendiente de confirmar con Booking (reunión 7 nov: notificamos FAILED).
-  booking: {
-    notifyUrl: process.env.BOOKING_NOTIFY_URL || null,
-    serviceToken: process.env.BOOKING_SERVICE_TOKEN || null,
-    notifyTimeoutMs: Number(process.env.BOOKING_NOTIFY_TIMEOUT_MS) || 3000,
-  },
 };
 
 const isTestEnv =

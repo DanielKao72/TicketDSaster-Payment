@@ -27,8 +27,6 @@ const { InMemoryIdempotencyStore } = require('./adapters/repositories/InMemoryId
 const {
   InMemoryProcessedEventStore,
 } = require('./adapters/repositories/InMemoryProcessedEventStore');
-const { HttpBookingNotifier } = require('./adapters/notifiers/HttpBookingNotifier');
-const { NoopBookingNotifier } = require('./adapters/notifiers/NoopBookingNotifier');
 const { createPinoLogger } = require('./infrastructure/logging/Logger');
 const { PinoLogger } = require('./adapters/logging/PinoLogger');
 
@@ -90,18 +88,6 @@ process.on('unhandledRejection', (reason) => {
   process.exit(1);
 });
 
-function buildBookingNotifier(appLogger) {
-  if (config.booking.notifyUrl) {
-    return new HttpBookingNotifier({
-      notifyUrl: config.booking.notifyUrl,
-      serviceToken: config.booking.serviceToken,
-      timeoutMs: config.booking.notifyTimeoutMs,
-      logger: appLogger,
-    });
-  }
-  return new NoopBookingNotifier();
-}
-
 // Fail fast: refuse to start without the settings the service needs (JWT, store, provider).
 config.validateConfig();
 
@@ -116,12 +102,10 @@ const { knex, ...stores } = buildStores();
 const app = buildApp({
   ...stores,
   paymentProvider: buildPaymentProvider(),
-  bookingNotifier: buildBookingNotifier(logger),
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
   authorizeOptions: config.authorize,
-  logger,
   pinoLogger,
 });
 
