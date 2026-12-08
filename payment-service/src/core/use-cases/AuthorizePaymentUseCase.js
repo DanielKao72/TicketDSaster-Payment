@@ -7,9 +7,15 @@ const {
 } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
 
-// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`.
-// A bare payment id is accepted too, so the endpoint is usable before /init exists.
+// The token the Front sends (booking-payment-expectations.yml): `pay_tok_<paymentId>`,
+// as POST /init issues it. A bare payment id is accepted too, for payments created
+// through POST /payments.
 const TOKEN_PREFIX = 'pay_tok_';
+const AUTHORIZABLE_STATUSES = new Set([
+  PaymentStatus.INITIALIZED,
+  PaymentStatus.PENDING,
+  PaymentStatus.FAILED,
+]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolvePaymentToken(token) {
@@ -53,7 +59,9 @@ class AuthorizePaymentUseCase {
     if (payment.status === PaymentStatus.VOID) {
       return { payment, status: 'VOID' };
     }
-    if (payment.status !== PaymentStatus.PENDING && payment.status !== PaymentStatus.FAILED) {
+    // INITIALIZED (a fresh /init token), PENDING (POST /payments) and FAILED (a
+    // declined attempt, still retryable) can be authorized.
+    if (!AUTHORIZABLE_STATUSES.has(payment.status)) {
       throw new InvalidPaymentTransitionError(payment.status, PaymentStatus.AUTHORIZED);
     }
 

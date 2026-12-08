@@ -79,6 +79,19 @@ class StripePaymentProvider extends PaymentProvider {
     );
   }
 
+  // Cancels the uncaptured PaymentIntent, which releases the hold on the buyer's card.
+  async voidAuthorization({ providerReference, idempotencyKey }) {
+    return this.#run(
+      () =>
+        this.#client.paymentIntents.cancel(
+          providerReference,
+          { cancellation_reason: 'abandoned' },
+          { idempotencyKey: `${idempotencyKey}:void` },
+        ),
+      (intent) => this.#toVoidResult(intent),
+    );
+  }
+
   verifyWebhookSignature(rawBody, signature) {
     if (!this.#webhookSecret || !signature) return false;
     try {
@@ -119,6 +132,12 @@ class StripePaymentProvider extends PaymentProvider {
       default:
         throw new Error(`Unexpected Stripe PaymentIntent status: ${intent.status}`);
     }
+  }
+
+  // Only a canceled PaymentIntent means the hold was released.
+  #toVoidResult(intent) {
+    if (intent.status === 'canceled') return { status: 'VOID', providerReference: intent.id };
+    throw new Error(`Unexpected Stripe PaymentIntent status after cancel: ${intent.status}`);
   }
 
   // Stripe Refund statuses, which differ from PaymentIntent statuses.

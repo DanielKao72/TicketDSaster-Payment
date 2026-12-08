@@ -33,6 +33,10 @@ class RetryingPaymentProvider extends PaymentProvider {
     return this.#withRetries(() => this.#provider.refund(request));
   }
 
+  async voidAuthorization(request) {
+    return this.#withRetries(() => this.#provider.voidAuthorization(request));
+  }
+
   verifyWebhookSignature(rawBody, signature) {
     return this.#provider.verifyWebhookSignature(rawBody, signature);
   }

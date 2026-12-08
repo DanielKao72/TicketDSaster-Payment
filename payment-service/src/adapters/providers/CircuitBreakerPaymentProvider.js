@@ -52,6 +52,10 @@ class CircuitBreakerPaymentProvider extends PaymentProvider {
     return this.#execute(() => this.#provider.refund(request));
   }
 
+  async voidAuthorization(request) {
+    return this.#execute(() => this.#provider.voidAuthorization(request));
+  }
+
   verifyWebhookSignature(rawBody, signature) {
     return this.#provider.verifyWebhookSignature(rawBody, signature);
   }

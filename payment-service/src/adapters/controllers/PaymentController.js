@@ -89,12 +89,12 @@ class PaymentController {
   }
 
   init = async (req, res) => {
-    const result = await this.#initPayment.execute(req.body);
-    const statusCode = result.created ? 201 : 200;
-    res.status(statusCode).json({
-      token: result.token,
-      expiresAt: result.expiresAt,
+    const { created, payment } = await withUseCaseSpan('payment.init', async (span) => {
+      const result = await this.#initPayment.execute({ ...req.body, userId: req.user.id });
+      setPaymentAttributes(span, result.payment);
+      return result;
     });
+    res.status(created ? 201 : 200).json({ token: payment.token, expiresAt: payment.expiresAt });
   };
 
   create = async (req, res) => {

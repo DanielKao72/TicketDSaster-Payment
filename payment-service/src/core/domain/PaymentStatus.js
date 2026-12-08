@@ -18,13 +18,21 @@ const PAYMENT_STATUSES = Object.freeze(Object.values(PaymentStatus));
 // Purchase flow: INITIALIZED -> AUTHORIZED -> CAPTURED, and INITIALIZED/AUTHORIZED -> VOID.
 // REFUNDED and VOID are terminal.
 const ALLOWED_TRANSITIONS = Object.freeze({
-  [PaymentStatus.INITIALIZED]: [PaymentStatus.AUTHORIZED, PaymentStatus.VOID],
+  // PATCH /authorize on a fresh token: authorized, captured at once, declined (the
+  // token stays retryable as FAILED) or replaced by POST /init.
+  [PaymentStatus.INITIALIZED]: [
+    PaymentStatus.AUTHORIZED,
+    PaymentStatus.CAPTURED,
+    PaymentStatus.FAILED,
+    PaymentStatus.VOID,
+  ],
   [PaymentStatus.PENDING]: [
     PaymentStatus.AUTHORIZED,
     PaymentStatus.CAPTURED,
     PaymentStatus.FAILED,
     PaymentStatus.VOID,
   ],
+  // AUTHORIZED -> VOID only after the provider released the hold (Payment.voidAuthorization).
   [PaymentStatus.AUTHORIZED]: [PaymentStatus.CAPTURED, PaymentStatus.FAILED, PaymentStatus.VOID],
   [PaymentStatus.CAPTURED]: [PaymentStatus.REFUNDED],
   // A declined payment keeps its token: PATCH /authorize may authorize it again

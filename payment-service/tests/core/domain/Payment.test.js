@@ -201,19 +201,18 @@ test('transactions cannot be mutated from outside', () => {
   assert.strictEqual(payment.transactions.length, 0);
 });
 
-test('VOID is terminal: PENDING, AUTHORIZED and FAILED can void, nothing leaves VOID', () => {
+test('VOID is terminal: INITIALIZED, PENDING and FAILED void directly, nothing leaves VOID', () => {
+  const initialized = paymentIn('INITIALIZED');
   const pending = Payment.create(VALID_PAYMENT);
-  const authorized = paymentIn('AUTHORIZED');
   const failed = paymentIn('FAILED');
   const voided = paymentIn('VOID');
 
+  initialized.void();
   pending.void();
-  // POST /init voids the previous token when the seats change, even if authorized.
-  authorized.void();
   failed.void();
 
+  assert.strictEqual(initialized.status, 'VOID');
   assert.strictEqual(pending.status, 'VOID');
-  assert.strictEqual(authorized.status, 'VOID');
   assert.strictEqual(failed.status, 'VOID');
   for (const transition of ['authorize', 'capture', 'fail', 'refund', 'void']) {
     assert.throws(() => voided[transition](), InvalidPaymentTransitionError);
@@ -221,6 +220,67 @@ test('VOID is terminal: PENDING, AUTHORIZED and FAILED can void, nothing leaves 
   for (const status of ['CAPTURED', 'REFUNDED']) {
     assert.throws(() => paymentIn(status).void(), InvalidPaymentTransitionError);
   }
+});
+
+test('an AUTHORIZED payment voids only once the provider released the hold', () => {
+  const authorized = paymentIn('AUTHORIZED');
+
+  // void() would drop the hold at the provider: it is refused.
+  assert.throws(() => authorized.void(), InvalidPaymentTransitionError);
+  assert.strictEqual(authorized.status, 'AUTHORIZED');
+
+  authorized.voidAuthorization('ch_1');
+
+  assert.strictEqual(authorized.status, 'VOID');
+  assert.deepStrictEqual(
+    authorized.transactions.map(({ type, status, providerReference }) => ({
+      type,
+      status,
+      providerReference,
+    })),
+    [{ type: 'VOID', status: 'SUCCEEDED', providerReference: 'ch_1' }],
+  );
+  for (const status of ['INITIALIZED', 'PENDING', 'FAILED', 'CAPTURED', 'VOID']) {
+    assert.throws(() => paymentIn(status).voidAuthorization('ch_1'), InvalidPaymentTransitionError);
+  }
+});
+
+test('Payment.init issues an INITIALIZED pay_tok_<id> token with its seats and expiry', () => {
+  const payment = Payment.init({
+    userId: VALID_PAYMENT.userId,
+    purchaseId: VALID_PAYMENT.sessionId,
+    eventSeatIds: ['seat-2', 'seat-1'],
+    expiresAt: '2026-12-07T20:00:00Z',
+    amount: 150000,
+    currency: 'MXN',
+  });
+
+  assert.strictEqual(payment.status, 'INITIALIZED');
+  assert.strictEqual(payment.token, `pay_tok_${payment.id}`);
+  assert.strictEqual(payment.userId, VALID_PAYMENT.userId);
+  assert.strictEqual(payment.sessionId, VALID_PAYMENT.sessionId);
+  assert.strictEqual(payment.expiresAt, '2026-12-07T20:00:00.000Z');
+  assert.ok(payment.hasSameSeats(['seat-1', 'seat-2']));
+  assert.ok(!payment.hasSameSeats(['seat-1']));
+  assert.throws(
+    () => Payment.init({ ...VALID_PAYMENT, purchaseId: VALID_PAYMENT.sessionId, amount: 0 }),
+    InvalidMoneyError,
+  );
+});
+
+test('an INITIALIZED token can be authorized, captured at once or declined', () => {
+  const authorized = paymentIn('INITIALIZED');
+  authorized.authorize('ch_1');
+  assert.strictEqual(authorized.status, 'AUTHORIZED');
+
+  const captured = paymentIn('INITIALIZED');
+  captured.capture('ch_2');
+  assert.strictEqual(captured.status, 'CAPTURED');
+
+  const declined = paymentIn('INITIALIZED');
+  declined.recordAuthorizationAttempt({ now: new Date(), windowMs: 60_000 });
+  declined.declineAuthorizationAttempt('card_declined', 'ch_3', 3);
+  assert.strictEqual(declined.status, 'FAILED');
 });
 
 test('a FAILED payment can be authorized again (retry with another card)', () => {

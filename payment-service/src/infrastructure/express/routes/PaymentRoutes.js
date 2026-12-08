@@ -20,16 +20,15 @@ const createPaymentBody = z
 
 const sessionQuery = z.object({ sessionId: z.string().uuid() });
 
+// POST /init body: the purchase session (Booking's purchaseId, used as the Session
+// id), the seats it covers, when it expires and what the buyer will be charged.
 const initPaymentBody = z
   .object({
     purchaseId: z.string().uuid(),
     expiresAt: z.string().datetime({ offset: true }),
     eventSeatIds: z.array(z.string().min(1)).min(1),
-    amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    currency: z
-      .string()
-      .regex(/^[A-Z]{3}$/, 'must be an ISO 4217 code (e.g. MXN)')
-      .optional(),
+    amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    currency: z.string().regex(/^[A-Z]{3}$/, 'must be an ISO 4217 code (e.g. MXN)'),
   })
   .strict();
 
@@ -120,7 +119,7 @@ const authorizePaymentBody = z
  *       properties:
  *         token:
  *           type: string
- *           description: The payment token (`pay_tok_<paymentId>`); a bare payment id is accepted too
+ *           description: The payment token from POST /init (`pay_tok_<paymentId>`); a bare payment id is accepted too
  *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
  *         cardDetails:
  *           type: object
@@ -431,12 +430,20 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    * @openapi
    * /init:
    *   post:
-   *     summary: Initialize a payment token for a purchase session
+   *     summary: Issue the payment token of a purchase session
    *     description: >
-   *       Called by Booking when a purchase session starts. Idempotent per purchaseId
-   *       and eventSeatIds while the token is not VOID; voids the previous token and
-   *       issues a new one with the same expiresAt if the seats changed or the token is VOID.
+   *       Called by Booking when a purchase session starts, forwarding the buyer's JWT.
+   *       The token (`pay_tok_<paymentId>`) belongs to that buyer and is what the Front
+   *       authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds
+   *       while the token is not VOID (200 with the same token). If the seats changed or
+   *       the token is VOID, the previous payment is voided and a new token is issued
+   *       (201); an authorized previous payment has its hold released at the provider
+   *       first (502 if the provider cannot). A captured or refunded payment cannot be
+   *       replaced (409).
    *     tags: [Payments]
+   *     security: [{ bearerAuth: [] }]
+   *     parameters:
+   *       - $ref: '#/components/parameters/IdempotencyKey'
    *     requestBody:
    *       required: true
    *       content:
@@ -444,7 +451,7 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *           schema:
    *             type: object
    *             additionalProperties: false
-   *             required: [purchaseId, expiresAt, eventSeatIds]
+   *             required: [purchaseId, expiresAt, eventSeatIds, amount, currency]
    *             properties:
    *               purchaseId: { type: string, format: uuid }
    *               expiresAt: { type: string, format: date-time }
@@ -474,9 +481,26 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *                 token: { type: string }
    *                 expiresAt: { type: string, format: date-time }
    *       400: { $ref: '#/components/responses/Error' }
-   *       503: { $ref: '#/components/responses/Error' }
+   *       401: { $ref: '#/components/responses/Error' }
+   *       403:
+   *         description: Not a Fan, or the purchase session belongs to another buyer
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       409:
+   *         description: The current payment is captured or refunded, or Idempotency-Key conflict
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
+   *       502: { $ref: '#/components/responses/Error' }
    */
-  router.post('/init', validate({ body: initPaymentBody }), asyncHandler(paymentController.init));
+  router.post(
+    '/init',
+    ...fanOnly,
+    validate({ body: initPaymentBody }),
+    once,
+    asyncHandler(paymentController.init),
+  );
 
   return router;
 }

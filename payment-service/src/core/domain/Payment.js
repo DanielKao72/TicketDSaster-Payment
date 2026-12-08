@@ -1,8 +1,10 @@
-const { randomUUID, randomBytes } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { createMoney } = require('./Money');
 const { PaymentStatus, canTransition } = require('./PaymentStatus');
 const { TransactionType, TransactionStatus, createTransaction } = require('./Transaction');
 const { InvalidPaymentTransitionError } = require('./DomainErrors');
+
+const PAYMENT_TOKEN_PREFIX = 'pay_tok_';
 
 function normalizeSeats(seatIds) {
   return [...seatIds].map(String).sort();
@@ -20,9 +22,9 @@ class Payment {
   constructor({
     id,
     sessionId,
-    userId = null,
-    amount = null,
-    currency = null,
+    userId,
+    amount,
+    currency,
     token = null,
     eventSeatIds = null,
     expiresAt = null,
@@ -34,18 +36,12 @@ class Payment {
     createdAt,
     updatedAt,
   }) {
-    if (amount !== null || currency !== null) {
-      const money = createMoney(amount, currency);
-      this.amount = money.amount;
-      this.currency = money.currency;
-    } else {
-      this.amount = null;
-      this.currency = null;
-    }
-
+    const money = createMoney(amount, currency);
     this.id = id;
     this.sessionId = sessionId;
     this.userId = userId;
+    this.amount = money.amount;
+    this.currency = money.currency;
     this.token = token;
     this.eventSeatIds = Array.isArray(eventSeatIds) ? normalizeSeats(eventSeatIds) : null;
     this.expiresAt = expiresAt ? new Date(expiresAt).toISOString() : null;
@@ -71,14 +67,18 @@ class Payment {
     });
   }
 
-  static init({ purchaseId, eventSeatIds, expiresAt, amount = null, currency = null }) {
+  // POST /init: the payment token of a purchase session, before the buyer pays. The
+  // token is the one PATCH /authorize resolves (booking-payment-expectations.yml):
+  // `pay_tok_<paymentId>`. It belongs to the buyer whose JWT Booking forwarded.
+  static init({ userId, purchaseId, eventSeatIds, expiresAt, amount, currency }) {
+    const id = randomUUID();
     return new Payment({
-      id: randomUUID(),
+      id,
       sessionId: purchaseId,
-      userId: null,
+      userId,
       amount,
       currency,
-      token: `ptok_${randomBytes(24).toString('hex')}`,
+      token: `${PAYMENT_TOKEN_PREFIX}${id}`,
       eventSeatIds,
       expiresAt,
       status: PaymentStatus.INITIALIZED,
@@ -149,7 +149,7 @@ class Payment {
     this.#record(TransactionType.CAPTURE, TransactionStatus.SUCCEEDED, providerReference);
   }
 
-  // A declined charge (from PENDING) or a declined capture (from AUTHORIZED).
+  // A declined charge (from INITIALIZED or PENDING) or a declined capture (from AUTHORIZED).
   fail(declineReason, providerReference) {
     const type =
       this.#status === PaymentStatus.AUTHORIZED ? TransactionType.CAPTURE : TransactionType.CHARGE;
@@ -180,7 +180,7 @@ class Payment {
 
   // A declined authorization attempt (PATCH /authorize). The token is kept so the
   // buyer can try another card: the payment stays FAILED (or becomes FAILED from
-  // PENDING) and the decline is recorded as a failed CHARGE transaction. When the
+  // INITIALIZED or PENDING) and the decline is recorded as a failed CHARGE transaction. When the
   // counted attempts reach maxAttempts, the token is VOID instead and can no longer
   // be authorized or captured.
   declineAuthorizationAttempt(declineReason, providerReference, maxAttempts) {
@@ -188,7 +188,7 @@ class Payment {
     this.#record(TransactionType.CHARGE, TransactionStatus.FAILED, providerReference);
     if (this.#authorizeAttempts >= maxAttempts) {
       this.#transitionTo(PaymentStatus.VOID);
-    } else if (this.#status === PaymentStatus.PENDING) {
+    } else if (this.#status !== PaymentStatus.FAILED) {
       this.#transitionTo(PaymentStatus.FAILED);
     }
     // Already FAILED: it stays FAILED, still retryable through PATCH /authorize.
@@ -196,9 +196,24 @@ class Payment {
 
   // Voids the token without calling the provider: the attempt limit was already
   // reached before this attempt started (PATCH /authorize), or POST /init replaced
-  // it. INITIALIZED, PENDING, AUTHORIZED and FAILED can void (PaymentStatus.js).
+  // it. Only INITIALIZED, PENDING and FAILED void this way: an AUTHORIZED payment
+  // holds the buyer's funds, so it voids through voidAuthorization once the provider
+  // has released the hold.
   void() {
+    if (this.#status === PaymentStatus.AUTHORIZED) {
+      throw new InvalidPaymentTransitionError(this.#status, PaymentStatus.VOID);
+    }
     this.#transitionTo(PaymentStatus.VOID);
+  }
+
+  // The provider released the authorization hold (POST /init replaced an AUTHORIZED
+  // token): the payment is VOID and the release is recorded as a VOID transaction.
+  voidAuthorization(providerReference) {
+    if (this.#status !== PaymentStatus.AUTHORIZED) {
+      throw new InvalidPaymentTransitionError(this.#status, PaymentStatus.VOID);
+    }
+    this.#transitionTo(PaymentStatus.VOID);
+    this.#record(TransactionType.VOID, TransactionStatus.SUCCEEDED, providerReference);
   }
 
   // The provider declined the refund: the payment stays CAPTURED.

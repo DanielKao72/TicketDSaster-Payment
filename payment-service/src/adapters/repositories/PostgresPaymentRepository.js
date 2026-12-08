@@ -115,7 +115,7 @@ class PostgresPaymentRepository extends PaymentRepository {
       sessionId: row.session_id,
       userId: row.user_id,
       // bigint columns come back from pg as strings.
-      amount: row.amount === null ? null : Number(row.amount),
+      amount: Number(row.amount),
       currency: row.currency,
       token: row.token,
       eventSeatIds: row.event_seat_ids,
