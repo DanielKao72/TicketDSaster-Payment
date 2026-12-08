@@ -13,6 +13,7 @@ const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseC
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
 const { RefundPaymentUseCase } = require('../../core/use-cases/RefundPaymentUseCase');
+const { AuthorizePaymentUseCase } = require('../../core/use-cases/AuthorizePaymentUseCase');
 const {
   HandleProviderWebhookUseCase,
 } = require('../../core/use-cases/HandleProviderWebhookUseCase');
@@ -27,6 +28,8 @@ function buildApp({
   rateLimitOptions = {},
   processedEventStore,
   webhookAdapter,
+  // Attempt limit and window for PATCH /authorize (config.authorize in src/index.js).
+  authorizeOptions = {},
   // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
   bookingNotifier = new NoopBookingNotifier(),
 } = {}) {
@@ -64,6 +67,11 @@ function buildApp({
       getPayment: new GetPaymentUseCase(ports),
       capturePayment: new CapturePaymentUseCase(ports),
       refundPayment: new RefundPaymentUseCase(ports),
+      authorizePayment: new AuthorizePaymentUseCase({
+        ...ports,
+        maxAttempts: authorizeOptions.maxAttempts,
+        windowMs: authorizeOptions.windowMs,
+      }),
     });
     // Pass jwtConfig down to the routes
     app.use(buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }));

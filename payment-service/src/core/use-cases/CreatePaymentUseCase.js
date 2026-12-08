@@ -27,7 +27,13 @@ class CreatePaymentUseCase {
 
   async execute({ userId, sessionId, amount, currency, paymentMethodToken, idempotencyKey }) {
     const existing = await this.#paymentRepository.findBySessionId(sessionId);
-    if (existing && existing.status !== PaymentStatus.FAILED) {
+    // FAILED and VOID payments are closed: a new payment for the Session may start
+    // (a VOID token never authorizes again, so it must not block the Session).
+    if (
+      existing &&
+      existing.status !== PaymentStatus.FAILED &&
+      existing.status !== PaymentStatus.VOID
+    ) {
       throw new PaymentAlreadyExistsError(sessionId);
     }
 

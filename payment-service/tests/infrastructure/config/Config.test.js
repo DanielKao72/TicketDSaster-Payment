@@ -91,3 +91,27 @@ test('invalid database settings stop the service at startup', () => {
     /DB_POOL_MIN \(6\) cannot be greater than DB_POOL_MAX \(5\)/,
   );
 });
+
+test('authorize defaults: 3 attempts within 10 minutes', () => {
+  assert.deepStrictEqual(loadConfig().authorize, { maxAttempts: 3, windowMs: 600_000 });
+});
+
+test('AUTHORIZE_* variables override the defaults', () => {
+  assert.deepStrictEqual(
+    loadConfig({ AUTHORIZE_MAX_ATTEMPTS: '5', AUTHORIZE_WINDOW_MS: '300000' }).authorize,
+    { maxAttempts: 5, windowMs: 300_000 },
+  );
+});
+
+test('invalid authorize settings stop the service at startup', () => {
+  for (const env of [
+    { AUTHORIZE_MAX_ATTEMPTS: '0' },
+    { AUTHORIZE_MAX_ATTEMPTS: '-1' },
+    { AUTHORIZE_MAX_ATTEMPTS: 'abc' },
+    { AUTHORIZE_MAX_ATTEMPTS: '1.5' },
+    { AUTHORIZE_WINDOW_MS: '0' },
+    { AUTHORIZE_WINDOW_MS: 'abc' },
+  ]) {
+    assert.throws(() => loadConfig(env), /must be an integer/, JSON.stringify(env));
+  }
+});

@@ -127,3 +127,24 @@ env:
   - name: OTEL_TRACES_SAMPLER
     value: parentbased_always_on # follow Traefik's decision (sampleRate 1.0)
 ```
+
+## 7. VOID tokens (PATCH /authorize attempt limit)
+
+**Symptom:** a buyer reports the Front answers 429 and the payment is `VOID`.
+
+```sql
+SELECT p.id, p.status, p.authorize_attempts, p.authorize_attempts_window_started_at,
+       p.decline_reason, p.updated_at
+FROM payments p
+WHERE p.id = '<paymentId>';
+```
+
+1. `authorize_attempts` reached `AUTHORIZE_MAX_ATTEMPTS` (default 3) within
+   `AUTHORIZE_WINDOW_MS` (default 10 minutes): the token is void and can no longer
+   be authorized or captured. This is by design (ADR-006) — do not un-void it by hand.
+2. The buyer starts over: Booking issues a new token (POST /init) for the Session.
+   A VOID payment never blocks a new payment for the same Session.
+3. If the attempts look wrong (e.g. attempts counted without a card try), check
+   `transactions` for the failed CHARGE rows: only a provider decline counts; a
+   provider outage (502) never counts, and a network retry with the same
+   `Idempotency-Key` replays the original answer without counting again.
