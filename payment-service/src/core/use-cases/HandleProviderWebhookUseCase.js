@@ -15,34 +15,70 @@ const TERMINAL_STATUSES = new Set([PaymentStatus.FAILED, PaymentStatus.REFUNDED]
  *   Booking is notified fire-and-forget (a notification failure never causes Stripe to
  *   retry the webhook, which would re-process a deduplicated event and lose the notification).
  */
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+  webhookProcessed() {},
+};
+
 class HandleProviderWebhookUseCase {
   #paymentRepository;
   #processedEventStore;
   #bookingNotifier;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, processedEventStore, bookingNotifier }) {
+  constructor({
+    paymentRepository,
+    processedEventStore,
+    bookingNotifier,
+    paymentMetrics = NOOP_METRICS,
+  }) {
     this.#paymentRepository = paymentRepository;
     this.#processedEventStore = processedEventStore;
     this.#bookingNotifier = bookingNotifier;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ eventId, type, providerReference, status, declineReason }) {
     const payment = await this.#paymentRepository.findByProviderReference(providerReference);
-    if (!payment) return { outcome: 'ignored', reason: 'payment_not_found' };
+    if (!payment) {
+      this.#paymentMetrics.webhookProcessed({
+        type,
+        outcome: 'ignored',
+        reason: 'payment_not_found',
+      });
+      return { outcome: 'ignored', reason: 'payment_not_found' };
+    }
 
     const firstDelivery = await this.#processedEventStore.register(eventId, { type });
-    if (!firstDelivery) return { outcome: 'duplicate' };
+    if (!firstDelivery) {
+      this.#paymentMetrics.webhookProcessed({ type, outcome: 'duplicate' });
+      return { outcome: 'duplicate' };
+    }
 
     if (TERMINAL_STATUSES.has(payment.status)) {
+      this.#paymentMetrics.webhookProcessed({
+        type,
+        outcome: 'ignored',
+        reason: 'terminal_status',
+      });
       return { outcome: 'ignored', reason: 'terminal_status' };
     }
     if (!status || payment.status === status) {
+      this.#paymentMetrics.webhookProcessed({ type, outcome: 'ignored', reason: 'no_transition' });
       return { outcome: 'ignored', reason: 'no_transition' };
     }
     if (!canTransition(payment.status, status)) {
+      this.#paymentMetrics.webhookProcessed({
+        type,
+        outcome: 'ignored',
+        reason: 'invalid_transition',
+      });
       return { outcome: 'ignored', reason: 'invalid_transition' };
     }
 
+    const previousStatus = payment.status;
     switch (status) {
       case PaymentStatus.AUTHORIZED:
         payment.authorize(providerReference);
@@ -57,10 +93,32 @@ class HandleProviderWebhookUseCase {
         payment.refund(providerReference);
         break;
       default:
+        this.#paymentMetrics.webhookProcessed({
+          type,
+          outcome: 'ignored',
+          reason: 'unsupported_status',
+        });
         return { outcome: 'ignored', reason: 'unsupported_status' };
     }
 
     const saved = await this.#paymentRepository.save(payment);
+
+    this.#paymentMetrics.webhookProcessed({ type, outcome: 'applied' });
+    this.#paymentMetrics.paymentTransitioned({
+      from: previousStatus,
+      to: saved.status,
+      trigger: 'webhook',
+    });
+    if (saved.status === PaymentStatus.CAPTURED || saved.status === PaymentStatus.REFUNDED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: saved.status,
+      });
+    }
+    if (saved.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: declineReason });
+    }
 
     // Notify Booking only when the transition was actually applied and the new status
     // is in NOTIFY_STATUSES. Never notify for duplicates or ignored events.

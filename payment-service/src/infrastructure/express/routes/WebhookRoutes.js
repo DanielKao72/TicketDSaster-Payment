@@ -1,4 +1,5 @@
 const { Router } = require('express');
+const api = require('@opentelemetry/api');
 const { asyncHandler } = require('../middlewares/AsyncHandler');
 const { HttpError } = require('../HttpError');
 
@@ -6,6 +7,10 @@ const { HttpError } = require('../HttpError');
 // authentication. express.json() keeps the raw bytes in req.rawBody for it.
 function buildWebhookRoutes({ webhookController, webhookAdapter }) {
   const router = Router();
+  const meter = api.metrics.getMeter('payment-service.webhook');
+  const signatureFailuresCounter = meter.createCounter('payment_webhook_signature_failures_total', {
+    description: 'Total webhook requests rejected due to invalid signature',
+  });
 
   /**
    * @openapi
@@ -60,6 +65,7 @@ function buildWebhookRoutes({ webhookController, webhookAdapter }) {
     '/webhooks/payments',
     asyncHandler(async (req, res) => {
       if (!webhookAdapter.verifySignature(req.rawBody, req.get('Stripe-Signature'))) {
+        signatureFailuresCounter.add(1);
         throw new HttpError(
           400,
           'INVALID_WEBHOOK_SIGNATURE',

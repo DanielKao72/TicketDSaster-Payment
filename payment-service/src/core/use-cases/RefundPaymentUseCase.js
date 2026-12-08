@@ -3,14 +3,21 @@ const { TransactionType } = require('../domain/Transaction');
 const { ProviderUnavailableError } = require('../domain/DomainErrors');
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
 
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentAmountRecorded() {},
+};
+
 // Refunds the full amount of a CAPTURED payment.
 class RefundPaymentUseCase {
   #paymentRepository;
   #paymentProvider;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, paymentId, idempotencyKey }) {
@@ -24,6 +31,7 @@ class RefundPaymentUseCase {
       idempotencyKey,
     });
 
+    const previousStatus = payment.status;
     switch (result.status) {
       case PaymentStatus.REFUNDED:
         payment.refund(result.providerReference);
@@ -38,7 +46,24 @@ class RefundPaymentUseCase {
         throw new ProviderUnavailableError(`Unexpected provider status: ${result.status}`);
     }
 
-    return this.#paymentRepository.save(payment);
+    const saved = await this.#paymentRepository.save(payment);
+
+    if (saved.status !== previousStatus) {
+      this.#paymentMetrics.paymentTransitioned({
+        from: previousStatus,
+        to: saved.status,
+        trigger: 'api',
+      });
+    }
+    if (saved.status === PaymentStatus.REFUNDED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.REFUNDED,
+      });
+    }
+
+    return saved;
   }
 }
 

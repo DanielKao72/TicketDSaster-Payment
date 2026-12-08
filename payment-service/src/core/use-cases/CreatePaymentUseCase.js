@@ -14,38 +14,63 @@ const { notifyBookingSafely } = require('./NotifyBookingSafely');
 //
 // The returned payment carries nextAction: it is only set while the customer still has
 // to act (e.g. 3-D Secure) and is never persisted.
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentCreated() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+  paymentSessionConflict() {},
+};
+
 class CreatePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
   #bookingNotifier;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider, bookingNotifier }) {
+  constructor({
+    paymentRepository,
+    paymentProvider,
+    bookingNotifier,
+    paymentMetrics = NOOP_METRICS,
+  }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
     this.#bookingNotifier = bookingNotifier;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, sessionId, amount, currency, paymentMethodToken, idempotencyKey }) {
     const existing = await this.#paymentRepository.findBySessionId(sessionId);
     if (existing && existing.status !== PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentSessionConflict();
       throw new PaymentAlreadyExistsError(sessionId);
     }
 
     // Throws PaymentAlreadyExistsError if another request reserved the Session meanwhile.
-    const payment = await this.#paymentRepository.save(
-      Payment.create({ sessionId, userId, amount, currency }),
-    );
+    let payment;
+    try {
+      payment = await this.#paymentRepository.save(
+        Payment.create({ sessionId, userId, amount, currency }),
+      );
+    } catch (err) {
+      if (err instanceof PaymentAlreadyExistsError) {
+        this.#paymentMetrics.paymentSessionConflict();
+      }
+      throw err;
+    }
 
     let nextAction;
+    let providerResult;
     try {
-      const result = await this.#paymentProvider.authorize({
+      providerResult = await this.#paymentProvider.authorize({
         paymentId: payment.id,
         amount: payment.amount,
         currency: payment.currency,
         paymentMethodToken,
         idempotencyKey,
       });
-      nextAction = this.#apply(payment, result);
+      nextAction = this.#apply(payment, providerResult);
     } catch (err) {
       // The provider is unavailable (or answered something unknown): release the
       // Session so the retry starts clean. The retry reuses the idempotencyKey, so the
@@ -56,6 +81,25 @@ class CreatePaymentUseCase {
 
     const saved = await this.#paymentRepository.save(payment);
     saved.nextAction = nextAction;
+
+    this.#paymentMetrics.paymentCreated({ result: saved.status, currency: saved.currency });
+    if (saved.status !== PaymentStatus.PENDING) {
+      this.#paymentMetrics.paymentTransitioned({
+        from: PaymentStatus.PENDING,
+        to: saved.status,
+        trigger: 'api',
+      });
+    }
+    if (saved.status === PaymentStatus.CAPTURED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.CAPTURED,
+      });
+    }
+    if (providerResult.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: providerResult.declineReason });
+    }
 
     // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
     // A notification failure is logged only: it must never change this response.

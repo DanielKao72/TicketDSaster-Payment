@@ -1,3 +1,4 @@
+const api = require('@opentelemetry/api');
 const { BookingNotifier } = require('../../ports/outbound/BookingNotifier');
 const {
   BOOKING_NOTIFY_PATH,
@@ -28,12 +29,25 @@ class HttpBookingNotifier extends BookingNotifier {
   #notifyUrl;
   #serviceToken;
   #timeoutMs;
+  #notificationsCounter;
+  #attemptsHistogram;
 
-  constructor({ notifyUrl, serviceToken = null, timeoutMs = 3000 }) {
+  constructor({
+    notifyUrl,
+    serviceToken = null,
+    timeoutMs = 3000,
+    meter = api.metrics.getMeter('payment-service.notifier'),
+  }) {
     super();
     this.#notifyUrl = notifyUrl;
     this.#serviceToken = serviceToken;
     this.#timeoutMs = timeoutMs;
+    this.#notificationsCounter = meter.createCounter('payment_booking_notifications_total', {
+      description: 'Total Booking notifications by outcome',
+    });
+    this.#attemptsHistogram = meter.createHistogram('payment_booking_notification_attempts', {
+      description: 'Number of attempts per Booking notification',
+    });
   }
 
   async notifyPaymentResult(payment) {
@@ -68,6 +82,8 @@ class HttpBookingNotifier extends BookingNotifier {
 
         // 4xx: do not retry, log and bail out.
         if (response.status >= 400 && response.status < 500) {
+          this.#notificationsCounter.add(1, { outcome: 'rejected_4xx' });
+          this.#attemptsHistogram.record(attempt + 1);
           console.error(
             `[BookingNotifier] Booking rejected the notification with ${response.status} ` +
               `for payment ${payment.id}; not retrying.`,
@@ -82,12 +98,17 @@ class HttpBookingNotifier extends BookingNotifier {
         }
 
         // Success.
+        this.#notificationsCounter.add(1, { outcome: 'delivered' });
+        this.#attemptsHistogram.record(attempt + 1);
         return;
       } catch (err) {
         // Network error, timeout (AbortError), etc. — retry.
         lastError = err;
       }
     }
+
+    this.#notificationsCounter.add(1, { outcome: 'failed_after_retries' });
+    this.#attemptsHistogram.record(MAX_RETRIES + 1);
 
     console.error(
       `[BookingNotifier] Failed to notify Booking for payment ${payment.id} ` +

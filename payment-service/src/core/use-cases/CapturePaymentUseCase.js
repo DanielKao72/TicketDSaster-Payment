@@ -7,16 +7,29 @@ const {
 const { loadOwnedPayment } = require('./LoadOwnedPayment');
 const { notifyBookingSafely } = require('./NotifyBookingSafely');
 
+const NOOP_METRICS = {
+  paymentTransitioned() {},
+  paymentAmountRecorded() {},
+  paymentDeclined() {},
+};
+
 // Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed).
 class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
   #bookingNotifier;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider, bookingNotifier }) {
+  constructor({
+    paymentRepository,
+    paymentProvider,
+    bookingNotifier,
+    paymentMetrics = NOOP_METRICS,
+  }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
     this.#bookingNotifier = bookingNotifier;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, paymentId, idempotencyKey }) {
@@ -35,6 +48,7 @@ class CapturePaymentUseCase {
       idempotencyKey,
     });
 
+    const previousStatus = payment.status;
     switch (result.status) {
       case PaymentStatus.CAPTURED:
         payment.capture(result.providerReference);
@@ -50,6 +64,24 @@ class CapturePaymentUseCase {
     }
 
     const saved = await this.#paymentRepository.save(payment);
+
+    if (saved.status !== previousStatus) {
+      this.#paymentMetrics.paymentTransitioned({
+        from: previousStatus,
+        to: saved.status,
+        trigger: 'api',
+      });
+    }
+    if (saved.status === PaymentStatus.CAPTURED) {
+      this.#paymentMetrics.paymentAmountRecorded({
+        amountMinor: saved.amount,
+        currency: saved.currency,
+        status: PaymentStatus.CAPTURED,
+      });
+    }
+    if (result.status === PaymentStatus.FAILED) {
+      this.#paymentMetrics.paymentDeclined({ reason: result.declineReason });
+    }
 
     // Notify Booking before returning (e.g. FAILED so it can count declined attempts).
     // A notification failure is logged only: it must never change this response.

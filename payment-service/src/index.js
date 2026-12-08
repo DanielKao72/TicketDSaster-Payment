@@ -29,6 +29,7 @@ const {
 } = require('./adapters/repositories/InMemoryProcessedEventStore');
 const { HttpBookingNotifier } = require('./adapters/notifiers/HttpBookingNotifier');
 const { NoopBookingNotifier } = require('./adapters/notifiers/NoopBookingNotifier');
+const { OtelPaymentMetrics } = require('./adapters/metrics/OtelPaymentMetrics');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -98,6 +99,7 @@ const app = buildApp({
   ...stores,
   paymentProvider: buildPaymentProvider(),
   bookingNotifier: buildBookingNotifier(),
+  paymentMetrics: new OtelPaymentMetrics(),
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,

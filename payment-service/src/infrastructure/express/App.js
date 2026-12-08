@@ -9,6 +9,7 @@ const { traceResponse } = require('./middlewares/TraceResponse');
 const { PaymentController } = require('../../adapters/controllers/PaymentController');
 const { WebhookController } = require('../../adapters/controllers/WebhookController');
 const { NoopBookingNotifier } = require('../../adapters/notifiers/NoopBookingNotifier');
+const { NoopPaymentMetrics } = require('../../adapters/metrics/NoopPaymentMetrics');
 const { CreatePaymentUseCase } = require('../../core/use-cases/CreatePaymentUseCase');
 const { GetPaymentUseCase } = require('../../core/use-cases/GetPaymentUseCase');
 const { CapturePaymentUseCase } = require('../../core/use-cases/CapturePaymentUseCase');
@@ -27,8 +28,9 @@ function buildApp({
   rateLimitOptions = {},
   processedEventStore,
   webhookAdapter,
-  // bookingNotifier defaults to Noop so existing tests that don't pass it still work.
+  // bookingNotifier and paymentMetrics default to Noop so existing tests still work.
   bookingNotifier = new NoopBookingNotifier(),
+  paymentMetrics = new NoopPaymentMetrics(),
 } = {}) {
   const app = express();
 
@@ -58,7 +60,7 @@ function buildApp({
   app.use(healthRoutes);
 
   if (paymentRepository) {
-    const ports = { paymentRepository, paymentProvider, bookingNotifier };
+    const ports = { paymentRepository, paymentProvider, bookingNotifier, paymentMetrics };
     const paymentController = new PaymentController({
       createPayment: new CreatePaymentUseCase(ports),
       getPayment: new GetPaymentUseCase(ports),
@@ -75,6 +77,7 @@ function buildApp({
         paymentRepository,
         processedEventStore,
         bookingNotifier,
+        paymentMetrics,
       }),
     });
     app.use(buildWebhookRoutes({ webhookController, webhookAdapter }));
