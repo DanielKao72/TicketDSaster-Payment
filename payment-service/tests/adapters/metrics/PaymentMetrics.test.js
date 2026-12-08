@@ -271,3 +271,169 @@ test('Adapters record retry and circuit breaker metrics, voidAuthorization inclu
 
   await meterProvider.shutdown();
 });
+
+const { AuthorizePaymentUseCase } = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
+const { InitPaymentUseCase } = require('../../../src/core/use-cases/InitPaymentUseCase');
+const {
+  registerPendingPaymentsGauges,
+} = require('../../../src/adapters/metrics/PendingPaymentsGauge');
+const { CountingProvider } = require('../../core/use-cases/Fixtures');
+
+const BUYER_ID = '00000000-0000-4000-8000-000000000001';
+const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
+const DECLINE_CARD = { number: '4000000000000002', expiry: '12/30', cvv: '123' };
+
+function initRequest(overrides = {}) {
+  return {
+    userId: BUYER_ID,
+    purchaseId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009',
+    expiresAt: '2026-12-07T20:00:00.000Z',
+    eventSeatIds: ['seat-1'],
+    amount: 150000,
+    currency: 'MXN',
+    ...overrides,
+  };
+}
+
+function transitions(paymentMetrics) {
+  return paymentMetrics.calls
+    .filter((c) => c.method === 'paymentTransitioned')
+    .map((c) => `${c.arg.from}->${c.arg.to}:${c.arg.trigger}`);
+}
+
+test('PATCH /authorize counts transitions and declines, and an already authorized token counts nothing', async () => {
+  const paymentRepository = new InMemoryPaymentRepository();
+  const paymentProvider = new FakePaymentProvider();
+  const paymentMetrics = createFakeMetrics();
+  const deps = { paymentRepository, paymentProvider, paymentMetrics };
+  const initPayment = new InitPaymentUseCase(deps);
+  const authorizePayment = new AuthorizePaymentUseCase(deps);
+
+  const { payment } = await initPayment.execute(initRequest());
+  const authorize = (cardDetails, idempotencyKey) =>
+    authorizePayment.execute({
+      userId: BUYER_ID,
+      token: payment.token,
+      cardDetails,
+      idempotencyKey,
+    });
+
+  assert.equal((await authorize(DECLINE_CARD, 'a-1')).status, 'DECLINED');
+  // A second decline keeps the token FAILED: an attempt, not a transition.
+  assert.equal((await authorize(DECLINE_CARD, 'a-2')).status, 'DECLINED');
+  assert.equal((await authorize(GOOD_CARD, 'a-3')).status, 'AUTHORIZED');
+  assert.equal((await authorize(GOOD_CARD, 'a-4')).status, 'AUTHORIZED');
+
+  assert.deepEqual(transitions(paymentMetrics), [
+    'INITIALIZED->FAILED:api',
+    'FAILED->AUTHORIZED:api',
+  ]);
+  assert.equal(paymentMetrics.calls.filter((c) => c.method === 'paymentDeclined').length, 2);
+});
+
+test('PATCH /authorize counts the transition to VOID at the attempt limit', async () => {
+  const paymentRepository = new InMemoryPaymentRepository();
+  const paymentMetrics = createFakeMetrics();
+  const deps = { paymentRepository, paymentProvider: new FakePaymentProvider(), paymentMetrics };
+  const { payment } = await new InitPaymentUseCase(deps).execute(initRequest());
+  const authorizePayment = new AuthorizePaymentUseCase({ ...deps, maxAttempts: 2 });
+
+  for (const key of ['v-1', 'v-2']) {
+    await authorizePayment.execute({
+      userId: BUYER_ID,
+      token: payment.token,
+      cardDetails: DECLINE_CARD,
+      idempotencyKey: key,
+    });
+  }
+
+  assert.deepEqual(transitions(paymentMetrics), ['INITIALIZED->FAILED:api', 'FAILED->VOID:api']);
+});
+
+test('POST /init counts the VOID transition of the token it replaces', async () => {
+  const paymentMetrics = createFakeMetrics();
+  const initPayment = new InitPaymentUseCase({
+    paymentRepository: new InMemoryPaymentRepository(),
+    paymentProvider: new FakePaymentProvider(),
+    paymentMetrics,
+  });
+
+  await initPayment.execute(initRequest());
+  await initPayment.execute(initRequest()); // same seats: same token, nothing counted
+  await initPayment.execute(initRequest({ eventSeatIds: ['seat-2'] }));
+
+  assert.deepEqual(transitions(paymentMetrics), ['INITIALIZED->VOID:api']);
+});
+
+function createFakeMeter() {
+  const gauges = [];
+  let callback;
+  return {
+    createObservableGauge: (name) => {
+      const gauge = { name };
+      gauges.push(gauge);
+      return gauge;
+    },
+    addBatchObservableCallback: (fn) => {
+      callback = fn;
+    },
+    async collect() {
+      const observed = {};
+      await callback({
+        observe: (gauge, value, attributes) => {
+          observed[gauge.name] = { value, attributes };
+        },
+      });
+      return observed;
+    },
+  };
+}
+
+test('payment_pending_* gauges report the PENDING count and the oldest age', async () => {
+  const paymentRepository = new InMemoryPaymentRepository();
+  const meter = createFakeMeter();
+  registerPendingPaymentsGauges({ paymentRepository, meter, now: () => Date.now() + 60_000 });
+
+  let observed = await meter.collect();
+  assert.deepEqual(observed.payment_pending_count, { value: 0, attributes: { status: 'PENDING' } });
+  assert.equal(observed.payment_pending_age_seconds.value, 0);
+
+  // A 3DS charge stays PENDING until the provider's webhook arrives.
+  const createPayment = new CreatePaymentUseCase({
+    paymentRepository,
+    paymentProvider: new CountingProvider({
+      authorize: async () => ({ status: PaymentStatus.PENDING, providerReference: 'pi_3ds' }),
+    }),
+  });
+  const pending = await createPayment.execute({
+    userId: BUYER_ID,
+    sessionId: 'sess-pending',
+    amount: 5000,
+    currency: 'MXN',
+    paymentMethodToken: 'tok_visa',
+    idempotencyKey: 'pending-1',
+  });
+  assert.equal(pending.status, PaymentStatus.PENDING);
+
+  observed = await meter.collect();
+  assert.equal(observed.payment_pending_count.value, 1);
+  assert.ok(observed.payment_pending_age_seconds.value >= 59);
+});
+
+test('a failing pending query skips the observation and only logs a warning', async () => {
+  const meter = createFakeMeter();
+  const warnings = [];
+  registerPendingPaymentsGauges({
+    paymentRepository: {
+      pendingSummary: async () => {
+        throw new Error('database down');
+      },
+    },
+    logger: { warn: (context, message) => warnings.push(message) },
+    meter,
+  });
+
+  const observed = await meter.collect();
+  assert.deepEqual(observed, {});
+  assert.deepEqual(warnings, ['pending gauge failed']);
+});

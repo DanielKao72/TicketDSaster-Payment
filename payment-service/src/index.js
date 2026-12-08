@@ -30,6 +30,7 @@ const {
 const { createPinoLogger } = require('./infrastructure/logging/Logger');
 const { PinoLogger } = require('./adapters/logging/PinoLogger');
 const { OtelPaymentMetrics } = require('./adapters/metrics/OtelPaymentMetrics');
+const { registerPendingPaymentsGauges } = require('./adapters/metrics/PendingPaymentsGauge');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -100,6 +101,8 @@ const webhookAdapter = new StripeWebhookAdapter({
 
 const { knex, ...stores } = buildStores();
 
+registerPendingPaymentsGauges({ paymentRepository: stores.paymentRepository, logger });
+
 const app = buildApp({
   ...stores,
   paymentProvider: buildPaymentProvider(),
@@ -109,6 +112,8 @@ const app = buildApp({
   rateLimitOptions: config.rateLimit,
   authorizeOptions: config.authorize,
   pinoLogger,
+  logger,
+  providerName: config.paymentProvider,
 });
 
 const server = app.listen(config.port, () => {
@@ -129,19 +134,19 @@ let shuttingDown = false;
 function gracefulShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`Payment Service received ${signal}, shutting down...`);
+  logger.info({ signal }, 'payment service shutting down');
   const forceExit = setTimeout(() => process.exit(1), 10_000);
   forceExit.unref();
   server.close(async () => {
     try {
       await shutdownTelemetry();
     } catch (err) {
-      console.error(`Failed to flush telemetry on shutdown: ${err?.message ?? err}`);
+      logger.error({ err }, 'failed to flush telemetry on shutdown');
     }
     try {
       if (knex) await knex.destroy();
     } catch (err) {
-      console.error(`Failed to close the database pool on shutdown: ${err?.message ?? err}`);
+      logger.error({ err }, 'failed to close the database pool on shutdown');
     }
     clearTimeout(forceExit);
     process.exit(0);

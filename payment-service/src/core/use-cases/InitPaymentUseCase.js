@@ -12,13 +12,17 @@ const { PaymentAccessDeniedError, ProviderUnavailableError } = require('../domai
 // funds, so the provider releases that hold first; if it cannot, nothing changes and
 // the call fails (502) so Booking can retry. A captured or refunded payment cannot be
 // replaced (409).
+const NOOP_METRICS = { paymentTransitioned() {} };
+
 class InitPaymentUseCase {
   #paymentRepository;
   #paymentProvider;
+  #paymentMetrics;
 
-  constructor({ paymentRepository, paymentProvider }) {
+  constructor({ paymentRepository, paymentProvider, paymentMetrics = NOOP_METRICS }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
+    this.#paymentMetrics = paymentMetrics;
   }
 
   async execute({ userId, purchaseId, expiresAt, eventSeatIds, amount, currency }) {
@@ -50,6 +54,7 @@ class InitPaymentUseCase {
   async #replace(payment) {
     if (payment.isVoid) return;
     payment.assertCanTransitionTo(PaymentStatus.VOID);
+    const previousStatus = payment.status;
 
     if (payment.status === PaymentStatus.AUTHORIZED) {
       const result = await this.#paymentProvider.voidAuthorization({
@@ -69,6 +74,11 @@ class InitPaymentUseCase {
     }
 
     await this.#paymentRepository.save(payment);
+    this.#paymentMetrics.paymentTransitioned({
+      from: previousStatus,
+      to: PaymentStatus.VOID,
+      trigger: 'api',
+    });
   }
 }
 

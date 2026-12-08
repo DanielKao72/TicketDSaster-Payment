@@ -87,6 +87,18 @@ class PostgresPaymentRepository extends PaymentRepository {
     return this.#find(this.#knex, { session_id: sessionId });
   }
 
+  async pendingSummary() {
+    const row = await this.#knex('payments')
+      .where({ status: 'PENDING' })
+      .count({ count: '*' })
+      .min({ oldest: 'created_at' })
+      .first();
+    return {
+      count: Number(row?.count ?? 0),
+      oldestCreatedAt: row?.oldest ? new Date(row.oldest) : null,
+    };
+  }
+
   async findByProviderReference(providerReference) {
     if (!providerReference) return null;
 

@@ -3,6 +3,7 @@
 // FAILED is 422 (the provider declined it).
 const { trace, SpanStatusCode } = require('@opentelemetry/api');
 const { CircuitOpenError } = require('../providers/CircuitBreakerPaymentProvider');
+const { NoopLogger } = require('../logging/NoopLogger');
 
 const tracer = trace.getTracer('payment-service');
 
@@ -55,6 +56,17 @@ function setPaymentAttributes(span, payment) {
   });
 }
 
+// Log message of a payment that reached a status through the API (issue #28).
+const EVENT_BY_STATUS = {
+  INITIALIZED: 'payment initialized',
+  PENDING: 'payment pending',
+  AUTHORIZED: 'payment authorized',
+  CAPTURED: 'payment captured',
+  FAILED: 'payment failed',
+  REFUNDED: 'payment refunded',
+  VOID: 'payment voided',
+};
+
 // HTTP status of a PATCH /authorize answer, by the token status it reports.
 const AUTHORIZE_STATUS = {
   AUTHORIZED: 200,
@@ -71,6 +83,8 @@ class PaymentController {
   #capturePayment;
   #refundPayment;
   #authorizePayment;
+  #logger;
+  #providerName;
 
   constructor({
     initPayment,
@@ -79,6 +93,8 @@ class PaymentController {
     capturePayment,
     refundPayment,
     authorizePayment,
+    logger = new NoopLogger(),
+    providerName = null,
   }) {
     this.#initPayment = initPayment;
     this.#createPayment = createPayment;
@@ -86,6 +102,25 @@ class PaymentController {
     this.#capturePayment = capturePayment;
     this.#refundPayment = refundPayment;
     this.#authorizePayment = authorizePayment;
+    this.#logger = logger;
+    this.#providerName = providerName;
+  }
+
+  // One info line per domain event, findable in Loki with `| json | paymentId="…"`.
+  // Only ids, statuses and the decline code: never amounts with card data, tokens or
+  // request bodies.
+  #logPayment(payment, operation) {
+    this.#logger.info(
+      {
+        paymentId: payment.id,
+        sessionId: payment.sessionId,
+        status: payment.status,
+        operation,
+        ...(this.#providerName ? { provider: this.#providerName } : {}),
+        ...(payment.declineReason ? { declineReason: payment.declineReason } : {}),
+      },
+      EVENT_BY_STATUS[payment.status] ?? 'payment updated',
+    );
   }
 
   init = async (req, res) => {
@@ -94,6 +129,7 @@ class PaymentController {
       setPaymentAttributes(span, result.payment);
       return result;
     });
+    if (created) this.#logPayment(payment, 'init');
     res.status(created ? 201 : 200).json({ token: payment.token, expiresAt: payment.expiresAt });
   };
 
@@ -107,6 +143,7 @@ class PaymentController {
       setPaymentAttributes(span, payment);
       return payment;
     });
+    this.#logPayment(payment, 'create');
     // nextAction only appears with a 202, while the customer still has to act.
     res.status(statusAfterProviderCall(payment, 201)).json({
       ...toResponse(payment),
@@ -140,6 +177,7 @@ class PaymentController {
       setPaymentAttributes(span, payment);
       return payment;
     });
+    this.#logPayment(payment, 'capture');
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
   };
 
@@ -153,18 +191,28 @@ class PaymentController {
       setPaymentAttributes(span, payment);
       return payment;
     });
+    this.#logPayment(payment, 'refund');
     res.status(statusAfterProviderCall(payment, 200)).json(toResponse(payment));
   };
 
   // PATCH /authorize answers { token, status } only: the Front already knows the
   // payment, it only needs the token outcome. The token is echoed as sent.
   authorize = async (req, res) => {
-    const { status, nextAction } = await this.#authorizePayment.execute({
-      userId: req.user.id,
-      token: req.body.token,
-      cardDetails: req.body.cardDetails,
-      idempotencyKey: req.get('Idempotency-Key'),
-    });
+    const { status, nextAction, payment, alreadyAuthorized } = await withUseCaseSpan(
+      'payment.authorize',
+      async (span) => {
+        const result = await this.#authorizePayment.execute({
+          userId: req.user.id,
+          token: req.body.token,
+          cardDetails: req.body.cardDetails,
+          idempotencyKey: req.get('Idempotency-Key'),
+        });
+        setPaymentAttributes(span, result.payment);
+        span.setAttribute('payment.authorize_outcome', result.status);
+        return result;
+      },
+    );
+    if (!alreadyAuthorized) this.#logPayment(payment, 'authorize');
     res.status(AUTHORIZE_STATUS[status]).json({
       token: req.body.token,
       status,

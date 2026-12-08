@@ -68,6 +68,15 @@ class InMemoryPaymentRepository extends PaymentRepository {
     );
     return snapshot ? Payment.fromPersistence(snapshot) : null;
   }
+
+  async pendingSummary() {
+    const pending = [...this.#snapshots.values()].filter((s) => s.status === PaymentStatus.PENDING);
+    const oldest = pending.reduce(
+      (min, s) => (min === null || s.createdAt < min ? s.createdAt : min),
+      null,
+    );
+    return { count: pending.length, oldestCreatedAt: oldest };
+  }
 }
 
 module.exports = { InMemoryPaymentRepository };

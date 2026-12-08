@@ -70,3 +70,26 @@ test(
 test('findByProviderReference resolves to null for an unknown reference', integration, async () => {
   assert.strictEqual(await repository.findByProviderReference(`ch_missing_${randomUUID()}`), null);
 });
+
+test('pendingSummary counts the PENDING payments and reports the oldest', integration, async () => {
+  const before = await repository.pendingSummary();
+  const paymentId = randomUUID();
+
+  await db('payments').insert({
+    id: paymentId,
+    session_id: randomUUID(),
+    user_id: randomUUID(),
+    amount: 150000,
+    currency: 'MXN',
+    status: 'PENDING',
+  });
+
+  try {
+    const summary = await repository.pendingSummary();
+
+    assert.strictEqual(summary.count, before.count + 1);
+    assert.ok(summary.oldestCreatedAt instanceof Date);
+  } finally {
+    await deletePayment(paymentId);
+  }
+});
