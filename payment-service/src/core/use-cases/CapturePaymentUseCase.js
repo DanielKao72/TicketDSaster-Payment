@@ -2,9 +2,9 @@ const { PaymentStatus } = require('../domain/PaymentStatus');
 const { TransactionType } = require('../domain/Transaction');
 const {
   InvalidPaymentTransitionError,
+  PaymentNotFoundError,
   ProviderUnavailableError,
 } = require('../domain/DomainErrors');
-const { loadOwnedPayment } = require('./LoadOwnedPayment');
 
 const NOOP_METRICS = {
   paymentTransitioned() {},
@@ -12,7 +12,9 @@ const NOOP_METRICS = {
   paymentDeclined() {},
 };
 
-// Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed).
+// Captures an AUTHORIZED payment (Booking calls it once the seats are confirmed). The
+// buyer is anonymous, so there is no owner to check: the route is internal, reachable
+// only inside the tailnet (issue #40).
 class CapturePaymentUseCase {
   #paymentRepository;
   #paymentProvider;
@@ -24,8 +26,9 @@ class CapturePaymentUseCase {
     this.#paymentMetrics = paymentMetrics;
   }
 
-  async execute({ userId, paymentId, idempotencyKey }) {
-    const payment = await loadOwnedPayment(this.#paymentRepository, { paymentId, userId });
+  async execute({ paymentId, idempotencyKey }) {
+    const payment = await this.#paymentRepository.findById(paymentId);
+    if (!payment) throw new PaymentNotFoundError();
 
     // PENDING → CAPTURED is a valid transition for one-step providers, but there is
     // no authorization to capture yet.

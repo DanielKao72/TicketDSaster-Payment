@@ -103,6 +103,7 @@ The port's constructor calls `ensurePortImplementation` (`src/ports/Port.js`), s
 ```
 
 - Role-based access control (RBAC) middleware (`infrastructure/express/middlewares/RequireRole.js`) must be used to protect role-specific routes rather than checking roles inline in controllers.
+- **Purchase flow without a JWT (issue #40):** the buyer is anonymous. `POST /init` and capture take no credential and must only be exposed inside the tailnet; `PATCH /authorize` is authenticated by the random payment token. Never make a payment token guessable (derived from an id) and never log it.
 - **Money:** amounts are always stored and transported as **integers in the currency's minor unit** (e.g. cents) together with an ISO 4217 `currency` code. Never use `float` for money.
 - **Idempotency:** every `POST` that creates a payment or refund must require an `Idempotency-Key` header, handled by `infrastructure/express/middlewares/Idempotency.js` and persisted in the Payment Store through the `IdempotencyStore` port.
 - **Status transitions** (`PENDING → AUTHORIZED → CAPTURED`, `FAILED`, `REFUNDED`) must be centralized in the `Payment` aggregate (`core/domain/Payment.js`, with the allowed transitions in `core/domain/PaymentStatus.js`), never in controllers or use cases. Invalid transitions throw `InvalidPaymentTransitionError` (mapped to `409`).

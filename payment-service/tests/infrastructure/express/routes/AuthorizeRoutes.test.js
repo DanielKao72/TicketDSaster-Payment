@@ -1,6 +1,5 @@
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
-const jwt = require('jsonwebtoken');
 const { buildApp } = require('../../../../src/infrastructure/express/App');
 const {
   InMemoryPaymentRepository,
@@ -11,26 +10,24 @@ const {
 const { FakePaymentProvider } = require('../../../../src/adapters/providers/FakePaymentProvider');
 
 const JWT_SECRET = 'test-secret';
-const FAN_ID = '00000000-0000-4000-8000-000000000001';
-const OTHER_FAN_ID = '00000000-0000-4000-8000-000000000002';
-const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+const PURCHASE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+const FRONT_ORIGIN = 'https://tickets.example.com';
 
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
 const DECLINE_CARD = { number: '4000000000000002', expiry: '12/30', cvv: '123' };
 
+let paymentRepository;
 let server;
 let baseUrl;
+let keySeq = 0;
 
-function tokenFor(sub = FAN_ID, role = 'Fan', options = { expiresIn: '5m' }) {
-  return jwt.sign({ sub, role }, JWT_SECRET, options);
-}
-
-function request(path, { method = 'GET', body, key, token = tokenFor(), headers = {} } = {}) {
+// The purchase flow carries no JWT (issue #40): Booking calls /init and capture inside
+// the tailnet with no credential, and the Front calls /authorize with only the token.
+function request(path, { method = 'GET', body, key, headers = {} } = {}) {
   return fetch(`${baseUrl}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(key ? { 'Idempotency-Key': key } : {}),
       ...headers,
     },
@@ -38,19 +35,21 @@ function request(path, { method = 'GET', body, key, token = tokenFor(), headers 
   });
 }
 
-async function createDeclinedPayment(sessionId = SESSION_ID, key = 'create-declined') {
-  const response = await request('/payments', {
+// The payment token of a purchase session, as Booking gets it from POST /init.
+async function initToken(purchaseId = PURCHASE_ID) {
+  const response = await request('/init', {
     method: 'POST',
     body: {
-      sessionId,
+      purchaseId,
+      expiresAt: '2026-12-07T20:00:00.000Z',
+      eventSeatIds: ['seat-1'],
       amount: 150000,
       currency: 'MXN',
-      paymentMethodToken: 'tok_decline',
     },
-    key,
+    key: `init-${++keySeq}`,
   });
-  assert.strictEqual(response.status, 422);
-  return response.json();
+  assert.strictEqual(response.status, 201);
+  return (await response.json()).token;
 }
 
 function authorize(token, cardDetails = GOOD_CARD, key, options = {}) {
@@ -62,51 +61,38 @@ function authorize(token, cardDetails = GOOD_CARD, key, options = {}) {
   });
 }
 
-beforeEach(() => {
+function startApp(options = {}) {
+  paymentRepository = new InMemoryPaymentRepository();
   const app = buildApp({
-    paymentRepository: new InMemoryPaymentRepository(),
+    paymentRepository,
     paymentProvider: new FakePaymentProvider(),
     idempotencyStore: new InMemoryIdempotencyStore(),
-    jwtConfig: {
-      jwksUri: 'http://localhost:4000/.well-known/jwks.json',
-      issuer: 'urn:ticket-dsaster:auth',
-      audience: 'urn:ticket-dsaster:payments',
-      secret: JWT_SECRET,
-    },
+    jwtConfig: { secret: JWT_SECRET },
+    corsOptions: { allowedOrigins: [FRONT_ORIGIN] },
+    ...options,
   });
   server = app.listen(0);
   baseUrl = `http://localhost:${server.address().port}`;
-});
+}
+
+beforeEach(() => startApp());
 
 afterEach(() => {
   server.close();
 });
 
-test('authorize OK: a declined payment authorizes with another card (200)', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+test('authorize OK: the /init token authorizes without a JWT (200)', async () => {
+  const token = await initToken();
 
   const response = await authorize(token, GOOD_CARD, 'authorize-ok');
 
   assert.strictEqual(response.status, 200);
   assert.deepStrictEqual(await response.json(), { token, status: 'AUTHORIZED' });
-
-  const reloaded = await request(`/payments/${payment.id}`);
-  assert.strictEqual((await reloaded.json()).status, 'AUTHORIZED');
-});
-
-test('authorize OK: a bare payment id is accepted as the token', async () => {
-  const payment = await createDeclinedPayment();
-
-  const response = await authorize(payment.id, GOOD_CARD, 'authorize-bare');
-
-  assert.strictEqual(response.status, 200);
-  assert.deepStrictEqual(await response.json(), { token: payment.id, status: 'AUTHORIZED' });
+  assert.strictEqual((await paymentRepository.findByToken(token)).status, 'AUTHORIZED');
 });
 
 test('authorize OK: an already AUTHORIZED payment answers 200 again', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+  const token = await initToken();
   await authorize(token, GOOD_CARD, 'authorize-first');
 
   const response = await authorize(token, GOOD_CARD, 'authorize-again');
@@ -116,8 +102,7 @@ test('authorize OK: an already AUTHORIZED payment answers 200 again', async () =
 });
 
 test('decline: a declined card keeps the token and it authorizes with another card', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+  const token = await initToken();
 
   const declined = await authorize(token, DECLINE_CARD, 'authorize-decline-1');
   assert.strictEqual(declined.status, 400);
@@ -129,8 +114,7 @@ test('decline: a declined card keeps the token and it authorizes with another ca
 });
 
 test('limit: the third decline voids the token (429), and it stays VOID', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+  const token = await initToken();
 
   const first = await authorize(token, DECLINE_CARD, 'authorize-limit-1');
   const second = await authorize(token, DECLINE_CARD, 'authorize-limit-2');
@@ -145,6 +129,7 @@ test('limit: the third decline voids the token (429), and it stays VOID', async 
   assert.strictEqual(again.status, 429);
   assert.deepStrictEqual(await again.json(), { token, status: 'VOID' });
 
+  const payment = await paymentRepository.findByToken(token);
   const capture = await request(`/payments/${payment.id}/capture`, {
     method: 'POST',
     key: 'capture-void',
@@ -153,31 +138,21 @@ test('limit: the third decline voids the token (429), and it stays VOID', async 
   assert.strictEqual((await capture.json()).error.code, 'INVALID_PAYMENT_TRANSITION');
 });
 
-test('a VOID payment does not block a new payment for the Session', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+test('a VOID token does not block a new token for the purchase session', async () => {
+  const token = await initToken();
   for (const [index] of [1, 2, 3].entries()) {
     await authorize(token, DECLINE_CARD, `authorize-unblock-${index}`);
   }
 
-  const response = await request('/payments', {
-    method: 'POST',
-    body: {
-      sessionId: SESSION_ID,
-      amount: 150000,
-      currency: 'MXN',
-      paymentMethodToken: 'tok_visa',
-    },
-    key: 'create-after-void',
-  });
+  const next = await initToken();
 
-  assert.strictEqual(response.status, 201);
-  assert.strictEqual((await response.json()).status, 'AUTHORIZED');
+  assert.notStrictEqual(next, token);
+  const response = await authorize(next, GOOD_CARD, 'authorize-after-void');
+  assert.strictEqual(response.status, 200);
 });
 
 test('idempotency: the same key replays the decline without counting it again', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+  const token = await initToken();
   const body = { token, cardDetails: DECLINE_CARD };
 
   const first = await request('/authorize', { method: 'PATCH', body, key: 'authorize-replay' });
@@ -197,11 +172,11 @@ test('idempotency: the same key replays the decline without counting it again', 
 });
 
 test('PATCH without Idempotency-Key is a 400', async () => {
-  const payment = await createDeclinedPayment();
+  const token = await initToken();
 
   const response = await request('/authorize', {
     method: 'PATCH',
-    body: { token: `pay_tok_${payment.id}`, cardDetails: GOOD_CARD },
+    body: { token, cardDetails: GOOD_CARD },
   });
 
   assert.strictEqual(response.status, 400);
@@ -209,8 +184,7 @@ test('PATCH without Idempotency-Key is a 400', async () => {
 });
 
 test('invalid bodies are a 400, including raw card data outside cardDetails', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+  const token = await initToken();
   const invalid = [
     { token },
     { token, cardDetails: { number: '4242', expiry: '12/30', cvv: '123' } },
@@ -227,32 +201,72 @@ test('invalid bodies are a 400, including raw card data outside cardDetails', as
   }
 });
 
-test('unknown tokens are a 404 and another user’s payment is a 403', async () => {
-  const payment = await createDeclinedPayment();
+test('only an issued token authorizes: unknown tokens and payment ids are a 404', async () => {
+  const token = await initToken();
+  const payment = await paymentRepository.findByToken(token);
 
-  const missing = await authorize(
-    'pay_tok_bbbbbbbb-bbbb-4bbb-8bbb-000000000000',
-    GOOD_CARD,
-    'authorize-missing',
-  );
-  const foreign = await authorize(`pay_tok_${payment.id}`, GOOD_CARD, 'authorize-foreign', {
-    token: tokenFor(OTHER_FAN_ID),
-  });
-
-  assert.strictEqual(missing.status, 404);
-  assert.strictEqual((await missing.json()).error.code, 'PAYMENT_NOT_FOUND');
-  assert.strictEqual(foreign.status, 403);
+  for (const [index, guess] of [
+    'pay_tok_unknownunknownunknownunknownunknownunkn',
+    `pay_tok_${payment.id}`,
+    payment.id,
+  ].entries()) {
+    const response = await authorize(guess, GOOD_CARD, `authorize-guess-${index}`);
+    assert.strictEqual(response.status, 404, guess);
+    assert.strictEqual((await response.json()).error.code, 'PAYMENT_NOT_FOUND');
+  }
+  assert.strictEqual((await paymentRepository.findById(payment.id)).authorizeAttempts, 0);
 });
 
-test('missing or non-Fan tokens are a 401/403', async () => {
-  const payment = await createDeclinedPayment();
-  const token = `pay_tok_${payment.id}`;
+test('CORS: the Front origin gets a preflight answer and the CORS headers', async () => {
+  const preflight = await fetch(`${baseUrl}/authorize`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: FRONT_ORIGIN,
+      'Access-Control-Request-Method': 'PATCH',
+      'Access-Control-Request-Headers': 'content-type, idempotency-key',
+    },
+  });
+  assert.strictEqual(preflight.status, 204);
+  assert.strictEqual(preflight.headers.get('access-control-allow-origin'), FRONT_ORIGIN);
+  assert.strictEqual(preflight.headers.get('access-control-allow-methods'), 'PATCH');
+  assert.match(preflight.headers.get('access-control-allow-headers'), /Idempotency-Key/);
+  assert.match(preflight.headers.get('vary'), /Origin/);
 
-  const noToken = await authorize(token, GOOD_CARD, 'authorize-no-token', { token: null });
-  const organizer = await authorize(token, GOOD_CARD, 'authorize-organizer', {
-    token: tokenFor(FAN_ID, 'Organizer'),
+  const token = await initToken();
+  const response = await authorize(token, GOOD_CARD, 'authorize-cors', {
+    headers: { Origin: FRONT_ORIGIN },
+  });
+  assert.strictEqual(response.status, 200);
+  assert.strictEqual(response.headers.get('access-control-allow-origin'), FRONT_ORIGIN);
+  assert.match(response.headers.get('access-control-expose-headers'), /Idempotent-Replayed/);
+});
+
+test('CORS: an origin outside the allowlist gets no CORS headers', async () => {
+  const preflight = await fetch(`${baseUrl}/authorize`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://evil.example.com', 'Access-Control-Request-Method': 'PATCH' },
+  });
+  assert.strictEqual(preflight.headers.get('access-control-allow-origin'), null);
+
+  // Only /authorize is called from the browser: /init never answers CORS.
+  const init = await fetch(`${baseUrl}/init`, {
+    method: 'OPTIONS',
+    headers: { Origin: FRONT_ORIGIN, 'Access-Control-Request-Method': 'POST' },
+  });
+  assert.strictEqual(init.headers.get('access-control-allow-origin'), null);
+});
+
+test('/authorize is rate limited per client', async () => {
+  server.close();
+  startApp({ rateLimitOptions: { max: 1 } });
+
+  const first = await authorize('pay_tok_unknown', GOOD_CARD, 'authorize-rate-1');
+  const second = await authorize('pay_tok_unknown', GOOD_CARD, 'authorize-rate-2', {
+    headers: { Origin: FRONT_ORIGIN },
   });
 
-  assert.strictEqual(noToken.status, 401);
-  assert.strictEqual(organizer.status, 403);
+  assert.strictEqual(first.status, 404);
+  assert.strictEqual(second.status, 429);
+  assert.strictEqual((await second.json()).error.code, 'RATE_LIMIT_EXCEEDED');
+  assert.strictEqual(second.headers.get('access-control-allow-origin'), FRONT_ORIGIN);
 });

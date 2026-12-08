@@ -57,7 +57,11 @@ const authorizePaymentBody = z
  *       type: http
  *       scheme: bearer
  *       bearerFormat: JWT
- *       description: JWT issued by the Auth Service, forwarded by the Booking Service.
+ *       description: >
+ *         JWT issued by the Auth Service, forwarded by the Booking Service. Only the Fan
+ *         endpoints use it (POST /payments, GET /payments, refund). The purchase flow has no
+ *         buyer account (issue #40): POST /init and capture are internal (reachable only
+ *         inside the tailnet) and PATCH /authorize is authenticated by the payment token.
  *   parameters:
  *     IdempotencyKey:
  *       name: Idempotency-Key
@@ -82,7 +86,11 @@ const authorizePaymentBody = z
  *       properties:
  *         id: { type: string, format: uuid }
  *         sessionId: { type: string, format: uuid }
- *         userId: { type: string, format: uuid }
+ *         userId:
+ *           type: string
+ *           format: uuid
+ *           nullable: true
+ *           description: The Fan who created it; null for a purchase-flow payment (anonymous buyer)
  *         amount:
  *           type: integer
  *           description: Minor units (cents)
@@ -119,8 +127,8 @@ const authorizePaymentBody = z
  *       properties:
  *         token:
  *           type: string
- *           description: The payment token from POST /init (`pay_tok_<paymentId>`); a bare payment id is accepted too
- *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
+ *           description: The payment token from POST /init (`pay_tok_` + 43 random characters)
+ *           example: pay_tok_Xq3v0bP9cJ2mT7wK4yR8sN1aD6fH5gL0zE2uI9oQ3tY
  *         cardDetails:
  *           type: object
  *           description: >
@@ -138,7 +146,7 @@ const authorizePaymentBody = z
  *         token:
  *           type: string
  *           description: The token as sent
- *           example: pay_tok_3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21
+ *           example: pay_tok_Xq3v0bP9cJ2mT7wK4yR8sN1aD6fH5gL0zE2uI9oQ3tY
  *         status:
  *           type: string
  *           enum: [AUTHORIZED, DECLINED, VOID, PENDING, CAPTURED]
@@ -271,7 +279,10 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *   patch:
    *     summary: Authorize a payment with the buyer's card, counting attempts per token
    *     description: >
-   *       Called by the Front with the payment token and the buyer's card (ADR-004, ADR-006).
+   *       Called by the Front, from the browser, with the payment token and the buyer's card
+   *       (ADR-004, ADR-006). There is no JWT: the buyer is anonymous and the token POST /init
+   *       issued is the credential (issue #40); an unknown token is a 404. Browsers need
+   *       their origin in CORS_ALLOWED_ORIGINS.
    *       A declined card keeps the token, so the buyer can try another card: each attempt
    *       uses a new Idempotency-Key and counts toward the limit (AUTHORIZE_MAX_ATTEMPTS,
    *       default 3, within AUTHORIZE_WINDOW_MS, default 10 minutes). At the limit the
@@ -279,7 +290,7 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *       response and never counts again. Mock provider test cards: `4000000000000002`
    *       is declined, any other card authorizes.
    *     tags: [Payments]
-   *     security: [{ bearerAuth: [] }]
+   *     security: []
    *     parameters:
    *       - $ref: '#/components/parameters/IdempotencyKey'
    *     requestBody:
@@ -303,9 +314,11 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
-   *       401: { $ref: '#/components/responses/Error' }
-   *       403: { $ref: '#/components/responses/Error' }
-   *       404: { $ref: '#/components/responses/Error' }
+   *       404:
+   *         description: No payment has this token
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
    *       409:
    *         description: The payment cannot be authorized (e.g. already captured or refunded), or Idempotency-Key conflict
    *         content:
@@ -320,7 +333,6 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    */
   router.patch(
     '/authorize',
-    ...fanOnly,
     validate({ body: authorizePaymentBody }),
     once,
     asyncHandler(paymentController.authorize),
@@ -360,9 +372,11 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    * /payments/{paymentId}/capture:
    *   post:
    *     summary: Capture an AUTHORIZED payment
-   *     description: Booking calls it once the seats are confirmed.
+   *     description: >
+   *       Booking calls it once the seats are confirmed. Internal: it takes no credential and
+   *       must be reachable only inside the tailnet, never from the Front (issue #40).
    *     tags: [Payments]
-   *     security: [{ bearerAuth: [] }]
+   *     security: []
    *     parameters:
    *       - $ref: '#/components/parameters/PaymentId'
    *       - $ref: '#/components/parameters/IdempotencyKey'
@@ -370,8 +384,6 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *       200: { $ref: '#/components/responses/Payment' }
    *       202: { $ref: '#/components/responses/Pending' }
    *       400: { $ref: '#/components/responses/Error' }
-   *       401: { $ref: '#/components/responses/Error' }
-   *       403: { $ref: '#/components/responses/Error' }
    *       404: { $ref: '#/components/responses/Error' }
    *       409:
    *         description: The payment is not AUTHORIZED, or Idempotency-Key conflict
@@ -383,7 +395,6 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    */
   router.post(
     '/payments/:paymentId/capture',
-    ...fanOnly,
     validate({ params: paymentIdParams }),
     once,
     asyncHandler(paymentController.capture),
@@ -432,16 +443,17 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *   post:
    *     summary: Issue the payment token of a purchase session
    *     description: >
-   *       Called by Booking when a purchase session starts, forwarding the buyer's JWT.
-   *       The token (`pay_tok_<paymentId>`) belongs to that buyer and is what the Front
-   *       authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds
+   *       Called by Booking when a purchase session starts. Internal: the buyer is anonymous
+   *       and the route takes no credential, so it must be reachable only inside the tailnet,
+   *       never from the Front (issue #40). The token (`pay_tok_` + 43 random characters) is
+   *       the credential the Front authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds
    *       while the token is not VOID (200 with the same token). If the seats changed or
    *       the token is VOID, the previous payment is voided and a new token is issued
    *       (201); an authorized previous payment has its hold released at the provider
    *       first (502 if the provider cannot). A captured or refunded payment cannot be
    *       replaced (409).
    *     tags: [Payments]
-   *     security: [{ bearerAuth: [] }]
+   *     security: []
    *     parameters:
    *       - $ref: '#/components/parameters/IdempotencyKey'
    *     requestBody:
@@ -471,6 +483,12 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *               properties:
    *                 token: { type: string }
    *                 expiresAt: { type: string, format: date-time }
+   *                 paymentId:
+   *                   type: string
+   *                   format: uuid
+   *                   description: >
+   *                     The payment behind the token. Booking captures with it
+   *                     (POST /payments/{paymentId}/capture); the token does not contain it.
    *       201:
    *         description: New payment token created
    *         content:
@@ -480,13 +498,13 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *               properties:
    *                 token: { type: string }
    *                 expiresAt: { type: string, format: date-time }
+   *                 paymentId:
+   *                   type: string
+   *                   format: uuid
+   *                   description: >
+   *                     The payment behind the token. Booking captures with it
+   *                     (POST /payments/{paymentId}/capture); the token does not contain it.
    *       400: { $ref: '#/components/responses/Error' }
-   *       401: { $ref: '#/components/responses/Error' }
-   *       403:
-   *         description: Not a Fan, or the purchase session belongs to another buyer
-   *         content:
-   *           application/json:
-   *             schema: { $ref: '#/components/schemas/Error' }
    *       409:
    *         description: The current payment is captured or refunded, or Idempotency-Key conflict
    *         content:
@@ -496,7 +514,6 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    */
   router.post(
     '/init',
-    ...fanOnly,
     validate({ body: initPaymentBody }),
     once,
     asyncHandler(paymentController.init),

@@ -134,8 +134,8 @@ const config = {
     audience: secrets.jwtAudience || process.env.JWT_AUDIENCE,
     secret: secrets.jwtSecret || process.env.JWT_SECRET,
   },
-  // Applies to /payments only (not /health or provider webhooks). Booking Service is the
-  // only caller, so all its traffic shares one client IP: keep max well above its peak.
+  // Applies to /payments, /init and /authorize (not /health or provider webhooks), per
+  // client IP. Booking's traffic shares one IP: keep max well above its peak.
   rateLimit: {
     windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
     max: Number(process.env.RATE_LIMIT_MAX) || 1000,
@@ -147,6 +147,14 @@ const config = {
   authorize: {
     maxAttempts: readInteger('AUTHORIZE_MAX_ATTEMPTS', 3, { min: 1 }),
     windowMs: readInteger('AUTHORIZE_WINDOW_MS', 10 * 60 * 1000, { min: 1 }),
+  },
+  // Origins of the Front allowed to call PATCH /authorize from the browser (issue
+  // #40), comma separated (e.g. https://tickets.example.com). Empty: no CORS headers.
+  cors: {
+    allowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
   },
 };
 

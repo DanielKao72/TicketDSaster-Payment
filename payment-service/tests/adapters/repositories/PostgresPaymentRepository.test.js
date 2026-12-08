@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const {
   PostgresPaymentRepository,
 } = require('../../../src/adapters/repositories/PostgresPaymentRepository');
+const { Payment } = require('../../../src/core/domain/Payment');
 const { skip, connect } = require('../../support/PostgresTestDatabase');
 
 // Integration tests against a real Postgres, skipped unless TEST_DATABASE_URL is set.
@@ -93,3 +94,30 @@ test('pendingSummary counts the PENDING payments and reports the oldest', integr
     await deletePayment(paymentId);
   }
 });
+
+test(
+  'an anonymous purchase-flow payment is saved without a user and found by its token',
+  integration,
+  async () => {
+    const saved = await repository.save(
+      Payment.init({
+        purchaseId: randomUUID(),
+        eventSeatIds: ['seat-1'],
+        expiresAt: '2026-12-07T20:00:00Z',
+        amount: 150000,
+        currency: 'MXN',
+      }),
+    );
+
+    try {
+      assert.strictEqual(saved.userId, null);
+      const found = await repository.findByToken(saved.token);
+      assert.strictEqual(found.id, saved.id);
+      assert.strictEqual(found.userId, null);
+      assert.strictEqual(await repository.findByToken(`pay_tok_${saved.id}`), null);
+      assert.strictEqual(await repository.findByToken(''), null);
+    } finally {
+      await deletePayment(saved.id);
+    }
+  },
+);

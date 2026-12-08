@@ -2,7 +2,7 @@
 
 Módulo de Pagos del sistema Ticket D-Saster.
 
-El **Payment Service** procesa los cobros de las compras de boletos. Es el único componente de Ticket D-Saster que se comunica con el proveedor de pagos externo. Persiste los pagos, sus transacciones y las llaves de idempotencia en su propia base de datos, el **Payment Store** (PostgreSQL). Lo llama el **Booking Service**, que le reenvía el JWT emitido por el Auth Service. Las reservas, los precios, los eventos y la autenticación no son parte de este servicio.
+El **Payment Service** procesa los cobros de las compras de boletos. Es el único componente de Ticket D-Saster que se comunica con el proveedor de pagos externo. Persiste los pagos, sus transacciones y las llaves de idempotencia en su propia base de datos, el **Payment Store** (PostgreSQL). Lo llama el **Booking Service**: en el flujo de compra (`POST /init` y la captura) sin credencial, porque el comprador es anónimo y esas rutas solo son accesibles dentro del tailnet (#40), y en los endpoints del Fan reenviándole el JWT emitido por el Auth Service. El Front solo llama `PATCH /authorize`, autenticado por el token de pago que emitió `/init`. Las reservas, los precios, los eventos y la autenticación no son parte de este servicio.
 
 Más contexto en [`docs/architecture/c4-model.md`](docs/architecture/c4-model.md) y [`docs/ddd/domain-model.md`](docs/ddd/domain-model.md).
 

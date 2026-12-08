@@ -35,5 +35,5 @@ Payments ──(ACL)──> External Payment Provider
 
 
 - **Sales → Payments (Customer/Supplier):** Sales is the customer; it requests a payment for a Session and its Tickets and only depends on the Payment contract (amount, status, result). It does not need to know which provider is used or how.
-- **Auth → Payments (Shared Kernel via JWT):** as in the rest of the contexts, Payments only trusts the signature of the token issued by Auth to identify the user making the purchase.
+- **Auth → Payments (Shared Kernel via JWT):** on the Fan endpoints, Payments only trusts the signature of the token issued by Auth to identify the user making the purchase. The purchase flow has no buyer account, so it carries no JWT (issue #40): Sales (Booking) calls `/init` and capture from inside the tailnet, and the Front authorizes with the random payment token that `/init` issued.
 - **Payments → External Payment Provider (Anti-Corruption Layer):** the provider's model (its statuses, errors and payloads) is translated at the boundary into this context's language. This prevents Payments from becoming a **Conformist** to the provider and allows replacing it without affecting Sales.

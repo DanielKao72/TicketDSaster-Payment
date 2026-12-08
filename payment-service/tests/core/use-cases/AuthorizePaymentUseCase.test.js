@@ -1,16 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { USER_ID, OTHER_USER_ID, PAYMENT_REQUEST, setup } = require('./Fixtures');
-const { FakePaymentProvider } = require('../../../src/adapters/providers/FakePaymentProvider');
-const {
-  AuthorizePaymentUseCase,
-  resolvePaymentToken,
-} = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
+const { setup } = require('./Fixtures');
+const { AuthorizePaymentUseCase } = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
 const { CapturePaymentUseCase } = require('../../../src/core/use-cases/CapturePaymentUseCase');
+const { Payment } = require('../../../src/core/domain/Payment');
 const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
-  PaymentAccessDeniedError,
   ProviderUnavailableError,
 } = require('../../../src/core/domain/DomainErrors');
 
@@ -32,14 +28,22 @@ function setupAuthorize(overrides) {
   };
 }
 
-async function declinedPayment(createPayment) {
-  return createPayment.execute({ ...PAYMENT_REQUEST, paymentMethodToken: 'tok_decline' });
+// The token of a purchase session, as POST /init issues it (anonymous buyer).
+async function initializedPayment(paymentRepository) {
+  return paymentRepository.save(
+    Payment.init({
+      purchaseId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001',
+      eventSeatIds: ['A1'],
+      expiresAt: '2026-12-07T10:10:00Z',
+      amount: 150000,
+      currency: 'MXN',
+    }),
+  );
 }
 
 function authorize(authorizePayment, payment, cardDetails = GOOD_CARD, overrides = {}) {
   return authorizePayment.execute({
-    userId: USER_ID,
-    token: `pay_tok_${payment.id}`,
+    token: payment.token,
     cardDetails,
     idempotencyKey: `authorize-${Math.random()}`,
     now: T0,
@@ -47,37 +51,22 @@ function authorize(authorizePayment, payment, cardDetails = GOOD_CARD, overrides
   });
 }
 
-test('authorizes a declined payment again with another card (200 path)', async () => {
-  const { createPayment, authorizePayment, paymentProvider } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
-  assert.strictEqual(payment.status, 'FAILED');
+test('authorizes an INITIALIZED token by the token alone, with no user (200 path)', async () => {
+  const { paymentRepository, authorizePayment, paymentProvider } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
+  assert.strictEqual(payment.userId, null);
 
   const result = await authorize(authorizePayment, payment);
 
   assert.strictEqual(result.status, 'AUTHORIZED');
   assert.strictEqual(result.payment.status, 'AUTHORIZED');
   assert.strictEqual(result.payment.authorizeAttempts, 1);
-  assert.strictEqual(paymentProvider.calls.authorize, 2); // create + authorize
-});
-
-test('the token may be a bare payment id', async () => {
-  const { createPayment, authorizePayment } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
-
-  const result = await authorizePayment.execute({
-    userId: USER_ID,
-    token: payment.id,
-    cardDetails: GOOD_CARD,
-    idempotencyKey: 'authorize-bare',
-    now: T0,
-  });
-
-  assert.strictEqual(result.status, 'AUTHORIZED');
+  assert.strictEqual(paymentProvider.calls.authorize, 1);
 });
 
 test('a declined card keeps the token: the payment stays FAILED and retryable', async () => {
-  const { createPayment, authorizePayment } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
+  const { paymentRepository, authorizePayment } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
 
   const result = await authorize(authorizePayment, payment, DECLINE_CARD, {
     idempotencyKey: 'authorize-decline-1',
@@ -96,8 +85,8 @@ test('a declined card keeps the token: the payment stays FAILED and retryable', 
 });
 
 test('the third decline in the window voids the token (429 path)', async () => {
-  const { createPayment, authorizePayment, paymentProvider } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
+  const { paymentRepository, authorizePayment, paymentProvider } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
 
   const first = await authorize(authorizePayment, payment, DECLINE_CARD, {
     idempotencyKey: 'authorize-void-1',
@@ -127,7 +116,7 @@ test('the third decline in the window voids the token (429 path)', async () => {
 test('a VOID payment cannot be captured', async () => {
   const deps = setupAuthorize();
   const capturePayment = new CapturePaymentUseCase(deps);
-  const payment = await declinedPayment(deps.createPayment);
+  const payment = await initializedPayment(deps.paymentRepository);
   for (const [index] of [1, 2, 3].entries()) {
     await authorize(deps.authorizePayment, payment, DECLINE_CARD, {
       idempotencyKey: `authorize-void-c-${index}`,
@@ -136,7 +125,6 @@ test('a VOID payment cannot be captured', async () => {
 
   await assert.rejects(
     capturePayment.execute({
-      userId: USER_ID,
       paymentId: payment.id,
       idempotencyKey: 'capture-void',
     }),
@@ -145,9 +133,10 @@ test('a VOID payment cannot be captured', async () => {
 });
 
 test('an already AUTHORIZED payment answers AUTHORIZED without calling the provider', async () => {
-  const { createPayment, authorizePayment, paymentProvider } = setupAuthorize();
-  const payment = await createPayment.execute(PAYMENT_REQUEST);
-  assert.strictEqual(payment.status, 'AUTHORIZED');
+  const { paymentRepository, authorizePayment, paymentProvider } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
+  const first = await authorize(authorizePayment, payment);
+  assert.strictEqual(first.alreadyAuthorized, undefined);
   const callsBefore = paymentProvider.calls.authorize;
 
   const result = await authorize(authorizePayment, payment);
@@ -158,8 +147,9 @@ test('an already AUTHORIZED payment answers AUTHORIZED without calling the provi
 });
 
 test('a CAPTURED payment cannot be authorized', async () => {
-  const { createPayment, authorizePayment, paymentRepository } = setupAuthorize();
-  const payment = await createPayment.execute(PAYMENT_REQUEST);
+  const { authorizePayment, paymentRepository } = setupAuthorize();
+  const payment = (await authorize(authorizePayment, await initializedPayment(paymentRepository)))
+    .payment;
   payment.capture('ch_1');
   await paymentRepository.save(payment);
 
@@ -167,28 +157,23 @@ test('a CAPTURED payment cannot be authorized', async () => {
 });
 
 test('a provider outage does not count as an attempt', async () => {
-  const fake = new FakePaymentProvider();
-  const { createPayment, authorizePayment, paymentRepository } = setupAuthorize({
-    authorize: async (request) => {
-      // Only the /authorize calls fail: creating the declined payment must work.
-      if (request.idempotencyKey.startsWith('authorize-')) {
-        throw new ProviderUnavailableError();
-      }
-      return fake.authorize(request);
+  const { authorizePayment, paymentRepository } = setupAuthorize({
+    authorize: async () => {
+      throw new ProviderUnavailableError();
     },
   });
-  const payment = await declinedPayment(createPayment);
+  const payment = await initializedPayment(paymentRepository);
 
   await assert.rejects(authorize(authorizePayment, payment), ProviderUnavailableError);
 
   const reloaded = await paymentRepository.findById(payment.id);
   assert.strictEqual(reloaded.authorizeAttempts, 0);
-  assert.strictEqual(reloaded.status, 'FAILED');
+  assert.strictEqual(reloaded.status, 'INITIALIZED');
 });
 
 test('the attempt window resets once it expires', async () => {
-  const { createPayment, authorizePayment } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
+  const { paymentRepository, authorizePayment } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
   const at = (minutes, key) => ({
     idempotencyKey: key,
     now: new Date(T0.getTime() + minutes * 60 * 1000),
@@ -209,38 +194,22 @@ test('the attempt window resets once it expires', async () => {
   assert.strictEqual(third.payment.authorizeAttempts, 1);
 });
 
-test('unknown or malformed tokens are not found, and only the owner can authorize', async () => {
-  const { createPayment, authorizePayment } = setupAuthorize();
-  const payment = await declinedPayment(createPayment);
+test('only an issued token resolves: unknown tokens and bare payment ids are not found', async () => {
+  const { paymentRepository, authorizePayment } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
 
-  await assert.rejects(
-    authorize(authorizePayment, payment, GOOD_CARD, {
-      token: 'pay_tok_bbbbbbbb-bbbb-4bbb-8bbb-000000000000',
-      idempotencyKey: 'authorize-unknown',
-    }),
-    PaymentNotFoundError,
-  );
-  await assert.rejects(
-    authorize(authorizePayment, payment, GOOD_CARD, {
-      token: 'not-a-token',
-      idempotencyKey: 'authorize-malformed',
-    }),
-    PaymentNotFoundError,
-  );
-  await assert.rejects(
-    authorize(authorizePayment, payment, GOOD_CARD, {
-      userId: OTHER_USER_ID,
-      idempotencyKey: 'authorize-foreign',
-    }),
-    PaymentAccessDeniedError,
-  );
-});
-
-test('resolvePaymentToken accepts pay_tok_ and bare ids', () => {
-  const id = '3f0b6a1e-8c1d-4c55-9b39-0d6c1b0f8a21';
-
-  assert.strictEqual(resolvePaymentToken(`pay_tok_${id}`), id);
-  assert.strictEqual(resolvePaymentToken(id), id);
-  assert.throws(() => resolvePaymentToken('pay_tok_nope'), PaymentNotFoundError);
-  assert.throws(() => resolvePaymentToken(''), PaymentNotFoundError);
+  for (const [index, token] of [
+    'pay_tok_unknownunknownunknownunknownunknownunkn',
+    `pay_tok_${payment.id}`,
+    payment.id,
+    'not-a-token',
+  ].entries()) {
+    await assert.rejects(
+      authorize(authorizePayment, payment, GOOD_CARD, {
+        token,
+        idempotencyKey: `authorize-unknown-${index}`,
+      }),
+      PaymentNotFoundError,
+    );
+  }
 });

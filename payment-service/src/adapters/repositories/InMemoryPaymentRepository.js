@@ -60,6 +60,13 @@ class InMemoryPaymentRepository extends PaymentRepository {
     return snapshot ? Payment.fromPersistence(snapshot) : null;
   }
 
+  async findByToken(token) {
+    if (!token) return null;
+
+    const snapshot = [...this.#snapshots.values()].find((s) => s.token === token);
+    return snapshot ? Payment.fromPersistence(snapshot) : null;
+  }
+
   async findByProviderReference(providerReference) {
     if (!providerReference) return null;
 
