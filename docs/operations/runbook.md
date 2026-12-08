@@ -138,6 +138,23 @@ WHERE p.id = '<paymentId>';
    provider outage (502) never counts, and a network retry with the same
    `Idempotency-Key` replays the original answer without counting again.
 
+### Expired sessions (409 SESSION_EXPIRED)
+
+After the session's `expires_at`, `PATCH /authorize` and `PATCH /capture` answer
+`409 SESSION_EXPIRED`, and the expiry sweep voids the payment. The log line
+`expired payments voided` lists what each run voided. If
+`could not void an expired payment` repeats for the same `paymentId`, the provider
+is not releasing the AUTHORIZED hold: the payment stays AUTHORIZED and is retried
+every run. Check the provider, not the payment. Open payments past their deadline:
+
+```sql
+SELECT id, status, expires_at
+FROM payments
+WHERE expires_at < now() - interval '2 minutes'
+  AND status IN ('INITIALIZED', 'PENDING', 'FAILED', 'AUTHORIZED')
+ORDER BY expires_at;
+```
+
 ## 8. Structured Logs (Grafana / Loki)
 
 The payment service writes single-line JSON logs to `stdout` (collected by Grafana Alloy into Loki). Sensitive headers (`Authorization`, `Stripe-Signature`, `Cookie`, `Idempotency-Key`) and request/response bodies are redacted and never logged.

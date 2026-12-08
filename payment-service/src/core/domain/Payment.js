@@ -102,6 +102,13 @@ class Payment {
     return this.#declineReason;
   }
 
+  // The purchase session's deadline has passed (C1, C6). Booking sets expiresAt once
+  // on POST /init; the token never outlives it. A payment without a deadline (POST
+  // /payments) never expires.
+  isExpired(now = new Date()) {
+    return this.expiresAt !== null && now.getTime() >= Date.parse(this.expiresAt);
+  }
+
   // Authorization attempts counted by PATCH /authorize (ADR-006): how many times
   // the buyer tried to authorize this payment in the current window, and when that
   // window started. Attempts through POST /payments do not count: that endpoint

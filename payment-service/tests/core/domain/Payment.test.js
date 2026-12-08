@@ -370,3 +370,17 @@ test('attempt counting round-trips through toSnapshot', () => {
     '2026-12-07T10:00:00.000Z',
   );
 });
+
+test('isExpired compares the session deadline with now; no deadline never expires', () => {
+  const payment = Payment.init({
+    purchaseId: VALID_PAYMENT.sessionId,
+    eventSeatIds: ['seat-1'],
+    expiresAt: '2026-12-07T10:10:00Z',
+    amount: 150000,
+    currency: 'MXN',
+  });
+
+  assert.strictEqual(payment.isExpired(new Date('2026-12-07T10:09:59.999Z')), false);
+  assert.strictEqual(payment.isExpired(new Date('2026-12-07T10:10:00Z')), true);
+  assert.strictEqual(Payment.create(VALID_PAYMENT).isExpired(new Date('2100-01-01')), false);
+});

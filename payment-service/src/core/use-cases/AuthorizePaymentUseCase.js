@@ -4,6 +4,7 @@ const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
   ProviderUnavailableError,
+  SessionExpiredError,
 } = require('../domain/DomainErrors');
 
 const AUTHORIZABLE_STATUSES = new Set([
@@ -11,6 +12,7 @@ const AUTHORIZABLE_STATUSES = new Set([
   PaymentStatus.PENDING,
   PaymentStatus.FAILED,
 ]);
+const PAID_STATUSES = new Set([PaymentStatus.CAPTURED, PaymentStatus.REFUNDED]);
 const NOOP_METRICS = {
   paymentTransitioned() {},
   paymentAmountRecorded() {},
@@ -36,6 +38,7 @@ class AuthorizePaymentUseCase {
   #maxAttempts;
   #windowMs;
   #paymentMetrics;
+  #clock;
 
   constructor({
     paymentRepository,
@@ -43,17 +46,33 @@ class AuthorizePaymentUseCase {
     maxAttempts = 3,
     windowMs = 10 * 60 * 1000,
     paymentMetrics = NOOP_METRICS,
+    clock = () => new Date(),
   }) {
     this.#paymentRepository = paymentRepository;
     this.#paymentProvider = paymentProvider;
     this.#maxAttempts = maxAttempts;
     this.#windowMs = windowMs;
     this.#paymentMetrics = paymentMetrics;
+    this.#clock = clock;
   }
 
-  async execute({ token, cardDetails, idempotencyKey, now = new Date() }) {
+  async execute({ token, cardDetails, idempotencyKey, now = this.#clock() }) {
     const payment = await this.#paymentRepository.findByToken(token);
     if (!payment) throw new PaymentNotFoundError();
+
+    // The session ended (C1, C6): the token can no longer be authorized and the
+    // provider is never called. A token nobody authorized is voided right away; an
+    // AUTHORIZED one keeps its status until the expiry sweep releases the hold at the
+    // provider. A captured or refunded payment falls through to the checks below.
+    if (payment.isExpired(now) && !PAID_STATUSES.has(payment.status)) {
+      if (AUTHORIZABLE_STATUSES.has(payment.status)) {
+        const previousStatus = payment.status;
+        payment.void();
+        await this.#paymentRepository.save(payment);
+        this.#recordTransition(previousStatus, PaymentStatus.VOID);
+      }
+      throw new SessionExpiredError();
+    }
 
     // Already authorized (by this or an earlier call): answer 200 again.
     if (payment.status === PaymentStatus.AUTHORIZED) {
@@ -127,11 +146,14 @@ class AuthorizePaymentUseCase {
       this.#paymentMetrics.paymentDeclined({ reason: result.declineReason });
     }
 
-    if (saved.status === PaymentStatus.VOID) return { payment: saved, status: 'VOID' };
-    if (saved.status === PaymentStatus.FAILED) return { payment: saved, status: 'DECLINED' };
-    if (saved.status === PaymentStatus.PENDING) {
+    // PENDING comes from the provider's answer, not the stored status: a declined token
+    // (FAILED) retried with 3-D Secure stays FAILED until the webhook authorizes it, and
+    // the Front must hear PENDING (with nextAction), not DECLINED.
+    if (result.status === PaymentStatus.PENDING) {
       return { payment: saved, status: 'PENDING', nextAction };
     }
+    if (saved.status === PaymentStatus.VOID) return { payment: saved, status: 'VOID' };
+    if (saved.status === PaymentStatus.FAILED) return { payment: saved, status: 'DECLINED' };
     return { payment: saved, status: saved.status };
   }
 

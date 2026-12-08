@@ -8,6 +8,7 @@ const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
   ProviderUnavailableError,
+  SessionExpiredError,
 } = require('../../../src/core/domain/DomainErrors');
 
 const GOOD_CARD = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
@@ -34,7 +35,8 @@ async function initializedPayment(paymentRepository) {
     Payment.init({
       purchaseId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001',
       eventSeatIds: ['A1'],
-      expiresAt: '2026-12-07T10:10:00Z',
+      // An hour after T0, so the attempt-window tests stay inside the session.
+      expiresAt: '2026-12-07T11:00:00Z',
       amount: 150000,
       currency: 'MXN',
     }),
@@ -212,4 +214,31 @@ test('only an issued token resolves: unknown tokens and bare payment ids are not
       PaymentNotFoundError,
     );
   }
+});
+
+test('an expired token is voided and never reaches the provider (C1, C6)', async () => {
+  const { paymentRepository, authorizePayment, paymentProvider } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
+
+  await assert.rejects(
+    authorize(authorizePayment, payment, GOOD_CARD, { now: new Date('2026-12-07T11:00:00Z') }),
+    SessionExpiredError,
+  );
+
+  assert.strictEqual(paymentProvider.calls.authorize, 0);
+  const reloaded = await paymentRepository.findById(payment.id);
+  assert.strictEqual(reloaded.status, 'VOID');
+  assert.strictEqual(reloaded.authorizeAttempts, 0, 'an expired call is not an attempt');
+});
+
+test('an expired AUTHORIZED token stays AUTHORIZED until the sweep releases the hold', async () => {
+  const { paymentRepository, authorizePayment } = setupAuthorize();
+  const payment = await initializedPayment(paymentRepository);
+  await authorize(authorizePayment, payment);
+
+  await assert.rejects(
+    authorize(authorizePayment, payment, GOOD_CARD, { now: new Date('2026-12-07T12:00:00Z') }),
+    SessionExpiredError,
+  );
+  assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'AUTHORIZED');
 });

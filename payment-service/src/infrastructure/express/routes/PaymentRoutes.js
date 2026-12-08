@@ -327,7 +327,10 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }
    *       409:
-   *         description: The payment cannot be authorized (e.g. already captured or refunded), or Idempotency-Key conflict
+   *         description: >
+   *           The payment cannot be authorized (e.g. already captured or refunded), its
+   *           purchase session expired (SESSION_EXPIRED; the token becomes VOID), or
+   *           Idempotency-Key conflict
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }
@@ -454,15 +457,16 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *       and the route takes no credential, so it must be reachable only inside the tailnet,
    *       never from the Front (issue #40). The token (`pay_tok_` + 43 random characters) is
    *       the credential the Front authorizes with PATCH /authorize. Idempotent per purchaseId and eventSeatIds
-   *       while the token is not VOID (200 with the same token). If the seats changed or
-   *       the token is VOID, the previous payment is voided and a new token is issued
-   *       (201); an authorized previous payment has its hold released at the provider
-   *       first (502 if the provider cannot). A captured or refunded payment cannot be
-   *       replaced (409).
+   *       while the token is neither VOID nor expired (200 with the same token), so it takes
+   *       no Idempotency-Key. If the seats changed, or the token is VOID or expired, the
+   *       previous payment is voided and a new token is issued (201); an authorized
+   *       previous payment has its hold released at the provider first (502 if the
+   *       provider cannot). A captured or refunded payment cannot be replaced (409).
+   *       `expiresAt` is the session deadline Booking set (C1): the token never outlives it.
+   *       After it, PATCH /authorize and PATCH /capture answer 409 SESSION_EXPIRED, and the
+   *       expiry sweep voids the payment, releasing any authorization hold (C6).
    *     tags: [Payments]
    *     security: []
-   *     parameters:
-   *       - $ref: '#/components/parameters/IdempotencyKey'
    *     requestBody:
    *       required: true
    *       content:
@@ -513,18 +517,16 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *                     (POST /payments/{paymentId}/capture); the token does not contain it.
    *       400: { $ref: '#/components/responses/Error' }
    *       409:
-   *         description: The current payment is captured or refunded, or Idempotency-Key conflict
+   *         description: The current payment is captured or refunded, or expiresAt has already passed (SESSION_EXPIRED)
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }
    *       502: { $ref: '#/components/responses/Error' }
    */
-  router.post(
-    '/init',
-    validate({ body: initPaymentBody }),
-    once,
-    asyncHandler(paymentController.init),
-  );
+  // No Idempotency-Key: /init is idempotent by itself (purchaseId and seats). A stored
+  // response would be wrong here: once the token is VOID or expired, the same request
+  // must issue a new token, not replay the old one.
+  router.post('/init', validate({ body: initPaymentBody }), asyncHandler(paymentController.init));
 
   /**
    * @openapi
@@ -573,7 +575,9 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }
    *       409:
-   *         description: Payment is not AUTHORIZED (e.g. INITIALIZED, PENDING, FAILED, VOID)
+   *         description: >
+   *           Payment is not AUTHORIZED (e.g. INITIALIZED, PENDING, FAILED, VOID), or its
+   *           purchase session expired (SESSION_EXPIRED): it is never captured after the deadline
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/Error' }

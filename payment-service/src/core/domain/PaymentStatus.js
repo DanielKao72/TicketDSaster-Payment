@@ -8,8 +8,9 @@ const PaymentStatus = Object.freeze({
   FAILED: 'FAILED',
   REFUNDED: 'REFUNDED',
   // The token can no longer be authorized or captured: the authorization attempt
-  // limit (PATCH /authorize) was reached, or POST /init replaced it. VOID is
-  // terminal, like FAILED.
+  // limit (PATCH /authorize) was reached, POST /init replaced it, or its purchase
+  // session expired. VOID is terminal (FAILED is not: a declined token can still be
+  // authorized with another card).
   VOID: 'VOID',
 });
 

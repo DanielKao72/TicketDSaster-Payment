@@ -31,6 +31,8 @@ const { createPinoLogger } = require('./infrastructure/logging/Logger');
 const { PinoLogger } = require('./adapters/logging/PinoLogger');
 const { OtelPaymentMetrics } = require('./adapters/metrics/OtelPaymentMetrics');
 const { registerPendingPaymentsGauges } = require('./adapters/metrics/PendingPaymentsGauge');
+const { ExpirePaymentsUseCase } = require('./core/use-cases/ExpirePaymentsUseCase');
+const { startExpirySweep } = require('./infrastructure/scheduling/ExpirySweep');
 
 function buildStores() {
   if (config.paymentStore === 'postgres') {
@@ -103,10 +105,13 @@ const { knex, ...stores } = buildStores();
 
 registerPendingPaymentsGauges({ paymentRepository: stores.paymentRepository, logger });
 
+const paymentProvider = buildPaymentProvider();
+const paymentMetrics = new OtelPaymentMetrics();
+
 const app = buildApp({
   ...stores,
-  paymentProvider: buildPaymentProvider(),
-  paymentMetrics: new OtelPaymentMetrics(),
+  paymentProvider,
+  paymentMetrics,
   webhookAdapter,
   jwtConfig: config.jwt,
   rateLimitOptions: config.rateLimit,
@@ -128,6 +133,22 @@ const server = app.listen(config.port, () => {
   );
 });
 
+// C6: void the payments whose purchase session ended (see ExpirePaymentsUseCase).
+const expirySweep =
+  config.expirySweep.intervalMs > 0
+    ? startExpirySweep({
+        expirePayments: new ExpirePaymentsUseCase({
+          paymentRepository: stores.paymentRepository,
+          paymentProvider,
+          paymentMetrics,
+          graceMs: config.expirySweep.graceMs,
+          batchSize: config.expirySweep.batchSize,
+        }),
+        intervalMs: config.expirySweep.intervalMs,
+        logger,
+      })
+    : null;
+
 // Graceful shutdown (issue #29): stop accepting connections, flush buffered
 // spans to the collector, then close the database pool. Buffered spans would
 // otherwise be lost when the container stops.
@@ -136,6 +157,7 @@ function gracefulShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'payment service shutting down');
+  expirySweep?.stop();
   const forceExit = setTimeout(() => process.exit(1), 10_000);
   forceExit.unref();
   server.close(async () => {

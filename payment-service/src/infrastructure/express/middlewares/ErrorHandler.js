@@ -5,6 +5,7 @@ const {
   PaymentNotFoundError,
   PaymentAlreadyExistsError,
   PaymentAccessDeniedError,
+  SessionExpiredError,
   ProviderUnavailableError,
 } = require('../../../core/domain/DomainErrors');
 const { HttpError } = require('../HttpError');
@@ -16,6 +17,8 @@ const STATUS_BY_ERROR = new Map([
   [PaymentNotFoundError, 404],
   [InvalidPaymentTransitionError, 409],
   [PaymentAlreadyExistsError, 409],
+  // 409 like any payment that is not AUTHORIZED: Booking maps it to PAYMENT_NOT_AUTHORIZED.
+  [SessionExpiredError, 409],
   [ProviderUnavailableError, 502],
 ]);
 

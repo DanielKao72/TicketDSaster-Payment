@@ -5,6 +5,8 @@ const { PaymentRepository } = require('../../ports/outbound/PaymentRepository');
 // Unique partial index: one active (not FAILED / VOID) payment per Session.
 const ONE_ACTIVE_PER_SESSION = 'payments_one_active_per_session';
 const UNIQUE_VIOLATION = '23505';
+// Statuses the expiry sweep can still void.
+const OPEN_STATUSES = ['INITIALIZED', 'PENDING', 'FAILED', 'AUTHORIZED'];
 
 // knex implementation over the `payments` and `transactions` tables.
 class PostgresPaymentRepository extends PaymentRepository {
@@ -90,6 +92,20 @@ class PostgresPaymentRepository extends PaymentRepository {
   async findByToken(token) {
     if (!token) return null;
     return this.#find(this.#knex, { token });
+  }
+
+  // Served by the partial index payments_open_by_expiry (20261210000000).
+  async findExpired({ before, limit }) {
+    const rows = await this.#knex('payments')
+      .select('id')
+      .whereIn('status', OPEN_STATUSES)
+      .whereNotNull('expires_at')
+      .where('expires_at', '<=', before)
+      .orderBy('expires_at')
+      .limit(limit);
+
+    const payments = await Promise.all(rows.map((row) => this.findById(row.id)));
+    return payments.filter(Boolean);
   }
 
   async pendingSummary() {

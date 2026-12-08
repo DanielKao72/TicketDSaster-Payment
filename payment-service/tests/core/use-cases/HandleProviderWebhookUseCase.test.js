@@ -151,3 +151,46 @@ test('an event with no mapped status is acknowledged without changes', async () 
   assert.strictEqual(result.outcome, 'ignored');
   assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'PENDING');
 });
+
+test('a declined token retried with 3-D Secure is authorized by the webhook (FAILED is not terminal)', async () => {
+  const {
+    AuthorizePaymentUseCase,
+  } = require('../../../src/core/use-cases/AuthorizePaymentUseCase');
+  const { Payment } = require('../../../src/core/domain/Payment');
+  const paymentRepository = new InMemoryPaymentRepository();
+  const answers = [
+    { status: 'FAILED', providerReference: 'pi_declined', declineReason: 'card_declined' },
+    { status: 'PENDING', providerReference: 'pi_3ds' },
+  ];
+  const authorizePayment = new AuthorizePaymentUseCase({
+    paymentRepository,
+    paymentProvider: { authorize: async () => answers.shift() },
+  });
+  const payment = await paymentRepository.save(
+    Payment.init({
+      purchaseId: PAYMENT_REQUEST.sessionId,
+      eventSeatIds: ['A1'],
+      expiresAt: '2030-01-01T00:00:00Z',
+      amount: 150000,
+      currency: 'MXN',
+    }),
+  );
+  const card = { number: '4242424242424242', expiry: '12/30', cvv: '123' };
+  await authorizePayment.execute({ token: payment.token, cardDetails: card, idempotencyKey: 'a1' });
+  const retry = await authorizePayment.execute({
+    token: payment.token,
+    cardDetails: card,
+    idempotencyKey: 'a2',
+  });
+  assert.strictEqual(retry.status, 'PENDING');
+  assert.strictEqual(retry.payment.status, 'FAILED');
+
+  const webhook = new HandleProviderWebhookUseCase({
+    paymentRepository,
+    processedEventStore: new InMemoryProcessedEventStore(),
+  });
+  const result = await webhook.execute(event('pi_3ds', 'AUTHORIZED'));
+
+  assert.strictEqual(result.outcome, 'applied');
+  assert.strictEqual((await paymentRepository.findById(payment.id)).status, 'AUTHORIZED');
+});
