@@ -69,6 +69,9 @@ function buildPaymentProvider() {
     const stripeProvider = new StripePaymentProvider({
       client,
       webhookSecret: config.stripe.webhookSecret,
+      // A test key may not send raw card numbers; Stripe's test cards go as their
+      // test PaymentMethods instead (StripeTestCards.js). Never with a live key.
+      testMode: config.stripe.secretKey.startsWith('sk_test_'),
     });
     const retrying = new RetryingPaymentProvider({ provider: stripeProvider });
     return new CircuitBreakerPaymentProvider({ provider: retrying });

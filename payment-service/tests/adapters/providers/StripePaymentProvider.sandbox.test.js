@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const Stripe = require('stripe');
 const { StripePaymentProvider } = require('../../../src/adapters/providers/StripePaymentProvider');
+const { ProviderRejectedRequestError } = require('../../../src/core/domain/DomainErrors');
 
 const secretKey = process.env.STRIPE_SECRET_KEY;
 const skip = secretKey?.startsWith('sk_test_')
@@ -13,9 +14,16 @@ const VISA_OK = 'pm_card_visa';
 const CARD_DECLINED = 'pm_card_chargeDeclined';
 const NEEDS_3DS = 'pm_card_threeDSecureRequired';
 
-function buildProvider() {
+function buildProvider({ testMode = true } = {}) {
   const client = new Stripe(secretKey, { maxNetworkRetries: 0 });
-  return new StripePaymentProvider({ client, webhookSecret: 'whsec_unused' });
+  return new StripePaymentProvider({ client, webhookSecret: 'whsec_unused', testMode });
+}
+
+function cardRequest(number) {
+  return {
+    ...authorizeRequest(undefined),
+    cardDetails: { number, expiry: '12/30', cvv: '123' },
+  };
 }
 
 function authorizeRequest(paymentMethodToken, idempotencyKey = crypto.randomUUID()) {
@@ -58,17 +66,32 @@ describe('Stripe sandbox contract', { skip }, () => {
     assert.equal(typeof result.declineReason, 'string');
   });
 
-  // PATCH /authorize sends the buyer's card as cardDetails, so the account must allow
-  // raw card data APIs. Without them Stripe refuses every card, even 4242, and the
-  // adapter must say so instead of reporting a decline.
-  test('card details authorize: the account accepts raw card data', async () => {
-    const result = await buildProvider().authorize({
-      ...authorizeRequest(undefined),
-      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
-    });
+  // PATCH /authorize sends the buyer's card as cardDetails. In test mode Stripe's
+  // test cards go as their test PaymentMethods, so they work on any test account.
+  test('card details with the 4242 test card are AUTHORIZED', async () => {
+    const result = await buildProvider().authorize(cardRequest('4242424242424242'));
 
     assert.equal(result.status, 'AUTHORIZED');
     assert.match(result.providerReference, /^pi_/);
+  });
+
+  test('card details with the declining test card are FAILED', async () => {
+    const result = await buildProvider().authorize(cardRequest('4000000000000002'));
+
+    assert.equal(result.status, 'FAILED');
+  });
+
+  // Sent as a raw number, a card is refused by an account without raw card data
+  // APIs (a StripeCardError with no code): that is a rejected request, never a decline.
+  test('a raw card number is authorized, or rejected as a request, but never declined', async () => {
+    let result;
+    try {
+      result = await buildProvider({ testMode: false }).authorize(cardRequest('4242424242424242'));
+    } catch (err) {
+      assert.ok(err instanceof ProviderRejectedRequestError, `unexpected error: ${err?.name}`);
+      return;
+    }
+    assert.equal(result.status, 'AUTHORIZED');
   });
 
   test('a card that needs 3-D Secure is PENDING with a nextAction', async () => {
