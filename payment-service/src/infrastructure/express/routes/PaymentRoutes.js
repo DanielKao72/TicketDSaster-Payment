@@ -140,10 +140,13 @@ const authorizePaymentBody = z
  *           type: object
  *           description: >
  *             The buyer's card. It is serialized into a provider token by the provider
- *             adapter and is never stored or logged.
+ *             adapter and is never stored or logged. With a Stripe test key, Stripe's
+ *             test cards (4242424242424242 authorizes, 4000000000000002 is declined,
+ *             4000000000003220 needs 3-D Secure) go as their test PaymentMethods, so
+ *             their expiry and CVV are not checked; any other number is sent as is.
  *           required: [number, expiry, cvv]
  *           properties:
- *             number: { type: string, example: '4111111111111111' }
+ *             number: { type: string, example: '4242424242424242' }
  *             expiry: { type: string, example: '12/30' }
  *             cvv: { type: string, example: '123' }
  *     AuthorizeResponse:
@@ -339,7 +342,14 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
-   *       502: { $ref: '#/components/responses/Error' }
+   *       502:
+   *         description: >
+   *           The provider failed or timed out (PROVIDER_UNAVAILABLE), or it refused the
+   *           request because of the provider account's setup, for example raw card data
+   *           it may not receive (PROVIDER_REJECTED_REQUEST). Neither counts as an attempt.
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
    */
   router.patch(
     '/authorize',

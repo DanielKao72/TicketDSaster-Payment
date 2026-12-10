@@ -1,7 +1,10 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { StripePaymentProvider } = require('../../../src/adapters/providers/StripePaymentProvider');
-const { ProviderUnavailableError } = require('../../../src/core/domain/DomainErrors');
+const {
+  ProviderUnavailableError,
+  ProviderRejectedRequestError,
+} = require('../../../src/core/domain/DomainErrors');
 
 function stripeError(type, extra = {}) {
   return Object.assign(new Error(type), { type, ...extra });
@@ -15,6 +18,7 @@ function buildProvider({
   refund,
   constructEvent,
   createPaymentMethod,
+  testMode = false,
 } = {}) {
   const calls = { create: [], capture: [], cancel: [], refund: [], createPaymentMethod: [] };
   const client = {
@@ -46,7 +50,10 @@ function buildProvider({
     },
     webhooks: { constructEvent: constructEvent ?? (() => ({})) },
   };
-  return { provider: new StripePaymentProvider({ client, webhookSecret: 'whsec_test' }), calls };
+  return {
+    provider: new StripePaymentProvider({ client, webhookSecret: 'whsec_test', testMode }),
+    calls,
+  };
 }
 
 const request = {
@@ -120,6 +127,88 @@ describe('StripePaymentProvider.authorize', () => {
 
     assert.strictEqual(result.status, 'FAILED');
     assert.strictEqual(result.declineReason, 'card_declined');
+  });
+
+  test('in test mode a Stripe test card goes as its test PaymentMethod, not as a number', async () => {
+    const { provider, calls } = buildProvider({ testMode: true });
+
+    const result = await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.equal(result.status, 'AUTHORIZED');
+    assert.equal(calls.createPaymentMethod.length, 0);
+    assert.equal(calls.create[0].params.payment_method, 'pm_card_visa');
+  });
+
+  test('in test mode a declining test card maps to its declining PaymentMethod', async () => {
+    const { provider, calls } = buildProvider({ testMode: true });
+
+    await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4000000000000002', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.equal(calls.create[0].params.payment_method, 'pm_card_chargeDeclined');
+  });
+
+  test('in test mode any other card number is still sent as card details', async () => {
+    const { provider, calls } = buildProvider({ testMode: true });
+
+    await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4111111111111111', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.equal(calls.createPaymentMethod.length, 1);
+  });
+
+  test('outside test mode test cards are never mapped', async () => {
+    const { provider, calls } = buildProvider();
+
+    await provider.authorize({
+      ...request,
+      paymentMethodToken: undefined,
+      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.equal(calls.createPaymentMethod.length, 1);
+  });
+
+  test('raw card data the account may not send is a rejected request, not a decline', async () => {
+    // What Stripe answers when raw card data APIs are not enabled: a StripeCardError
+    // with no code and an empty decline_code.
+    const { provider } = buildProvider({
+      createPaymentMethod: () => {
+        throw stripeError('StripeCardError', {
+          code: undefined,
+          decline_code: '',
+          message: 'Sending credit card numbers directly to the Stripe API is generally unsafe.',
+          requestId: 'req_123',
+        });
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        provider.authorize({
+          ...request,
+          paymentMethodToken: undefined,
+          cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+        }),
+      (err) => {
+        assert.ok(err instanceof ProviderRejectedRequestError);
+        assert.ok(!(err instanceof ProviderUnavailableError), 'must not be retried');
+        assert.equal(err.code, 'PROVIDER_REJECTED_REQUEST');
+        assert.equal(err.providerError.requestId, 'req_123');
+        assert.doesNotMatch(JSON.stringify(err.providerError), /4242424242424242/);
+        return true;
+      },
+    );
   });
 
   test('a Stripe outage becomes ProviderUnavailableError', async () => {

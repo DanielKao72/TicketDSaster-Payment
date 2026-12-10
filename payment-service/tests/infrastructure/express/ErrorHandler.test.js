@@ -55,3 +55,26 @@ test('errorHandler: 500 sanitizes log output to comply with PCI DSS (only messag
   assert.strictEqual(loggedErr.cvv, undefined);
   assert.strictEqual(loggedErr.paymentMethodToken, undefined);
 });
+
+test('errorHandler: a provider-rejected request is a 502 and logs only the provider answer', () => {
+  const { ProviderRejectedRequestError } = require('../../../src/core/domain/DomainErrors');
+  const logged = [];
+  const req = {
+    body: { cardDetails: { number: '4242424242424242', cvv: '123' } },
+    log: { error: (context, msg) => logged.push({ context, msg }) },
+  };
+  const res = mockResponse();
+  const err = new ProviderRejectedRequestError(undefined, {
+    type: 'StripeCardError',
+    message: 'Sending credit card numbers directly to the Stripe API is generally unsafe.',
+    requestId: 'req_123',
+  });
+
+  errorHandler(err, req, res, () => {});
+
+  assert.strictEqual(res.statusCode, 502);
+  assert.strictEqual(res.body.error.code, 'PROVIDER_REJECTED_REQUEST');
+  assert.strictEqual(logged.length, 1);
+  assert.strictEqual(logged[0].context.provider.requestId, 'req_123');
+  assert.doesNotMatch(JSON.stringify(logged), /4242424242424242/);
+});

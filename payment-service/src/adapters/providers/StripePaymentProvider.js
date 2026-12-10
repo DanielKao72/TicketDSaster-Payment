@@ -1,5 +1,9 @@
 const { PaymentProvider } = require('../../ports/outbound/PaymentProvider');
-const { ProviderUnavailableError } = require('../../core/domain/DomainErrors');
+const {
+  ProviderUnavailableError,
+  ProviderRejectedRequestError,
+} = require('../../core/domain/DomainErrors');
+const { testPaymentMethodFor } = require('./StripeTestCards');
 
 const OUTAGE_ERROR_TYPES = new Set([
   'StripeConnectionError',
@@ -10,11 +14,15 @@ const OUTAGE_ERROR_TYPES = new Set([
 class StripePaymentProvider extends PaymentProvider {
   #client;
   #webhookSecret;
+  #testMode;
 
-  constructor({ client, webhookSecret }) {
+  // testMode: the client uses a test key (sk_test_). Only then are Stripe's test
+  // card numbers swapped for their test PaymentMethods (see StripeTestCards.js).
+  constructor({ client, webhookSecret, testMode = false }) {
     super();
     this.#client = client;
     this.#webhookSecret = webhookSecret;
+    this.#testMode = testMode;
   }
 
   async authorize({
@@ -30,7 +38,11 @@ class StripePaymentProvider extends PaymentProvider {
       // through Stripe. The raw number/expiry/cvv are never stored or logged here;
       // only the resulting PaymentMethod id reaches the PaymentIntent.
       let paymentMethod = paymentMethodToken;
-      if (cardDetails) {
+      const testPaymentMethod =
+        cardDetails && this.#testMode ? testPaymentMethodFor(cardDetails.number) : null;
+      if (testPaymentMethod) {
+        paymentMethod = testPaymentMethod;
+      } else if (cardDetails) {
         const method = await this.#client.paymentMethods.create({
           type: 'card',
           card: {
@@ -161,6 +173,18 @@ class StripePaymentProvider extends PaymentProvider {
   }
 
   #fromError(err) {
+    // Stripe also answers with a StripeCardError, but with no code and no
+    // decline_code, when the account may not send raw card numbers ("Sending credit
+    // card numbers directly to the Stripe API is generally unsafe"). The card was
+    // never judged, so it is not a decline: telling the buyer so would be wrong and
+    // would spend one of their attempts.
+    if (err?.type === 'StripeCardError' && !err.code && !err.decline_code) {
+      throw new ProviderRejectedRequestError(undefined, {
+        type: err.type,
+        message: err.message,
+        requestId: err.requestId ?? null,
+      });
+    }
     if (err?.type === 'StripeCardError') {
       return {
         status: 'FAILED',
