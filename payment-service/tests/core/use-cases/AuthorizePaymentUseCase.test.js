@@ -8,6 +8,7 @@ const {
   InvalidPaymentTransitionError,
   PaymentNotFoundError,
   ProviderUnavailableError,
+  ProviderRejectedRequestError,
   SessionExpiredError,
 } = require('../../../src/core/domain/DomainErrors');
 
@@ -167,6 +168,21 @@ test('a provider outage does not count as an attempt', async () => {
   const payment = await initializedPayment(paymentRepository);
 
   await assert.rejects(authorize(authorizePayment, payment), ProviderUnavailableError);
+
+  const reloaded = await paymentRepository.findById(payment.id);
+  assert.strictEqual(reloaded.authorizeAttempts, 0);
+  assert.strictEqual(reloaded.status, 'INITIALIZED');
+});
+
+test('a provider-rejected request (e.g. raw card data refused) is not a decline or an attempt', async () => {
+  const { authorizePayment, paymentRepository } = setupAuthorize({
+    authorize: async () => {
+      throw new ProviderRejectedRequestError();
+    },
+  });
+  const payment = await initializedPayment(paymentRepository);
+
+  await assert.rejects(authorize(authorizePayment, payment), ProviderRejectedRequestError);
 
   const reloaded = await paymentRepository.findById(payment.id);
   assert.strictEqual(reloaded.authorizeAttempts, 0);

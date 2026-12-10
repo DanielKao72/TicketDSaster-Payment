@@ -54,6 +54,18 @@ class ProviderUnavailableError extends DomainError {
   }
 }
 
+// Thrown by provider adapters when the provider refuses the request itself because
+// of how this service or the provider account is set up (for example raw card data
+// that the account is not allowed to send). It is neither a decline (the buyer's
+// card was never judged) nor an outage, so it is not retried and does not trip the
+// circuit breaker. `providerError` keeps a few safe fields for the log.
+class ProviderRejectedRequestError extends DomainError {
+  constructor(message = 'The payment provider rejected the request', providerError = {}) {
+    super(message, 'PROVIDER_REJECTED_REQUEST');
+    this.providerError = providerError;
+  }
+}
+
 module.exports = {
   DomainError,
   InvalidMoneyError,
@@ -63,4 +75,5 @@ module.exports = {
   PaymentAccessDeniedError,
   SessionExpiredError,
   ProviderUnavailableError,
+  ProviderRejectedRequestError,
 };

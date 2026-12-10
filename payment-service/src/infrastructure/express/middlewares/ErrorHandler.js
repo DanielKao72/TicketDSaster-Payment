@@ -7,6 +7,7 @@ const {
   PaymentAccessDeniedError,
   SessionExpiredError,
   ProviderUnavailableError,
+  ProviderRejectedRequestError,
 } = require('../../../core/domain/DomainErrors');
 const { HttpError } = require('../HttpError');
 const { getActiveTraceId } = require('../../observability/Telemetry');
@@ -20,6 +21,7 @@ const STATUS_BY_ERROR = new Map([
   // 409 like any payment that is not AUTHORIZED: Booking maps it to PAYMENT_NOT_AUTHORIZED.
   [SessionExpiredError, 409],
   [ProviderUnavailableError, 502],
+  [ProviderRejectedRequestError, 502],
 ]);
 
 function statusFor(err) {
@@ -63,6 +65,16 @@ function errorHandler(err, req, res, next) {
       },
     });
     return;
+  }
+
+  if (err instanceof ProviderRejectedRequestError) {
+    // A setup problem nobody sees otherwise: the buyer only gets a 502. Log the
+    // provider's own answer (type, message, request id), never the request.
+    const { type, message, requestId } = err.providerError ?? {};
+    req.log?.error(
+      { err: { name: err.name, code: err.code }, provider: { type, message, requestId } },
+      'payment provider rejected the request',
+    );
   }
 
   const code = err instanceof DomainError || err instanceof HttpError ? err.code : 'BAD_REQUEST';

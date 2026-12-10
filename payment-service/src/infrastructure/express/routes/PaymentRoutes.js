@@ -339,7 +339,14 @@ function buildPaymentRoutes({ paymentController, idempotencyStore, jwtConfig }) 
    *         content:
    *           application/json:
    *             schema: { $ref: '#/components/schemas/AuthorizeResponse' }
-   *       502: { $ref: '#/components/responses/Error' }
+   *       502:
+   *         description: >
+   *           The provider failed or timed out (PROVIDER_UNAVAILABLE), or it refused the
+   *           request because of the provider account's setup, for example raw card data
+   *           it may not receive (PROVIDER_REJECTED_REQUEST). Neither counts as an attempt.
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/Error' }
    */
   router.patch(
     '/authorize',

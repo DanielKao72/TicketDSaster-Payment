@@ -58,6 +58,19 @@ describe('Stripe sandbox contract', { skip }, () => {
     assert.equal(typeof result.declineReason, 'string');
   });
 
+  // PATCH /authorize sends the buyer's card as cardDetails, so the account must allow
+  // raw card data APIs. Without them Stripe refuses every card, even 4242, and the
+  // adapter must say so instead of reporting a decline.
+  test('card details authorize: the account accepts raw card data', async () => {
+    const result = await buildProvider().authorize({
+      ...authorizeRequest(undefined),
+      cardDetails: { number: '4242424242424242', expiry: '12/30', cvv: '123' },
+    });
+
+    assert.equal(result.status, 'AUTHORIZED');
+    assert.match(result.providerReference, /^pi_/);
+  });
+
   test('a card that needs 3-D Secure is PENDING with a nextAction', async () => {
     const result = await buildProvider().authorize(authorizeRequest(NEEDS_3DS));
 

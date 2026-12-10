@@ -1,5 +1,8 @@
 const { PaymentProvider } = require('../../ports/outbound/PaymentProvider');
-const { ProviderUnavailableError } = require('../../core/domain/DomainErrors');
+const {
+  ProviderUnavailableError,
+  ProviderRejectedRequestError,
+} = require('../../core/domain/DomainErrors');
 
 const OUTAGE_ERROR_TYPES = new Set([
   'StripeConnectionError',
@@ -161,6 +164,18 @@ class StripePaymentProvider extends PaymentProvider {
   }
 
   #fromError(err) {
+    // Stripe also answers with a StripeCardError, but with no code and no
+    // decline_code, when the account may not send raw card numbers ("Sending credit
+    // card numbers directly to the Stripe API is generally unsafe"). The card was
+    // never judged, so it is not a decline: telling the buyer so would be wrong and
+    // would spend one of their attempts.
+    if (err?.type === 'StripeCardError' && !err.code && !err.decline_code) {
+      throw new ProviderRejectedRequestError(undefined, {
+        type: err.type,
+        message: err.message,
+        requestId: err.requestId ?? null,
+      });
+    }
     if (err?.type === 'StripeCardError') {
       return {
         status: 'FAILED',
